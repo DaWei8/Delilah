@@ -732,11 +732,6 @@ class NotificationCoordinator:
                         pass
                 self.speak_fn(spoken, label, urgent=(urg != "normal"))
                 self._mark_state(nid, "read", urgency=urg)
-
-                # Stage into the 3-slot smart draft cache if mode may require drafting
-                if mode not in ("read_only", "only_read_urgent", "ignore_all"):
-                    if cur.get("social") or mode == "answer_all" or urg != "normal":
-                        self._stage_draft_candidate(cur)
                 continue
 
             # Phase B: Smart draft caching for the up to 3 staged messages (only after reading queue is clear)

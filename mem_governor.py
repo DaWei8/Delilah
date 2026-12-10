@@ -13,6 +13,7 @@ import ctypes
 import gc
 import os
 import re
+import sys
 import threading
 import time
 
@@ -45,7 +46,16 @@ def trim_heap():
 
 
 def mem_available_mb() -> float:
-    """Fast 0.02 ms read of /proc/meminfo MemAvailable in MB."""
+    """Fast 0.02 ms read of /proc/meminfo (Linux) or GlobalMemoryStatusEx (Windows) in MB."""
+    if sys.platform == "win32":
+        try:
+            import win_platform
+            mb = win_platform.mem_available_mb()
+            if mb > 0:
+                return float(mb)
+        except Exception:
+            pass
+        return 4096.0
     try:
         with open("/proc/meminfo", "r", encoding="ascii", errors="ignore") as f:
             for line in f:
@@ -108,7 +118,7 @@ def _init_x11_reader():
     if _x11_ctx is not None:
         return _x11_ctx or None
     _x11_ctx = False
-    if not os.environ.get("DISPLAY"):
+    if sys.platform == "win32" or not os.environ.get("DISPLAY"):
         return None
     try:
         lib = ctypes.CDLL("libX11.so.6")

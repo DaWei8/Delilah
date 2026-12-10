@@ -1033,25 +1033,34 @@ class Hub(QMainWindow):
         self.orb.set_state("thinking")
 
         def _exec():
-            import socket
-            sock_path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "delilah-cmd.sock")
-            if os.path.exists(sock_path):
+            if sys.platform == "win32":
                 try:
-                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-                        s.settimeout(55.0)
-                        s.connect(sock_path)
-                        s.sendall((json.dumps({"cmd": txt, "speak": True}) + "\n").encode("utf-8"))
-                        buf = b""
-                        while True:
-                            ch = s.recv(4096)
-                            if not ch:
-                                break
-                            buf += ch
-                    resp = json.loads(buf.decode("utf-8", errors="ignore").strip() or "{}")
-                    if resp.get("reply"):
+                    import win_platform
+                    resp = win_platform.send_cmd_bus_tcp({"cmd": txt, "speak": True}, timeout=55.0)
+                    if isinstance(resp, dict) and resp.get("reply"):
                         return resp["reply"]
                 except Exception:
                     pass
+            else:
+                import socket
+                sock_path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "delilah-cmd.sock")
+                if os.path.exists(sock_path):
+                    try:
+                        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                            s.settimeout(55.0)
+                            s.connect(sock_path)
+                            s.sendall((json.dumps({"cmd": txt, "speak": True}) + "\n").encode("utf-8"))
+                            buf = b""
+                            while True:
+                                ch = s.recv(4096)
+                                if not ch:
+                                    break
+                                buf += ch
+                        resp = json.loads(buf.decode("utf-8", errors="ignore").strip() or "{}")
+                        if resp.get("reply"):
+                            return resp["reply"]
+                    except Exception:
+                        pass
             r = subprocess.run([sys.executable, str(config.BASE / "assistant.py"), "--text", txt],
                                capture_output=True, text=True, timeout=60)
             lines = [ln.strip() for ln in (r.stdout or "").splitlines() if ln.strip()]

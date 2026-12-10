@@ -178,11 +178,16 @@ class PocketTTSProxy:
                 sent_abort = False
                 while True:
                     if stop is not None and stop.is_set() and not sent_abort:
-                        # Non-destructive barge-in: abort active stream via SIGUSR1 while keeping warm worker alive!
+                        # Non-destructive barge-in: abort active stream via SIGUSR1 on POSIX, terminate on Windows
                         sent_abort = True
-                        try:
-                            os.kill(proc.pid, signal.SIGUSR1)
-                        except OSError:
+                        sig_abort = getattr(signal, "SIGUSR1", None)
+                        if sig_abort is not None:
+                            try:
+                                os.kill(proc.pid, sig_abort)
+                            except OSError:
+                                self._kill_locked()
+                                return
+                        else:
                             self._kill_locked()
                             return
                     hdr = _read_exact(rf, 4)
@@ -218,7 +223,8 @@ def _serve_main(out_fd: int):
     def _on_sigusr1(_signum, _frame):
         abort_flag["set"] = True
 
-    signal.signal(signal.SIGUSR1, _on_sigusr1)
+    if hasattr(signal, "SIGUSR1"):
+        signal.signal(signal.SIGUSR1, _on_sigusr1)
     states: dict[str, object] = {}
     try:
         import torch

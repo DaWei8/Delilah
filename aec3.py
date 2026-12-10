@@ -71,13 +71,28 @@ def _parec(dev: str, name: str) -> subprocess.Popen:
 
 
 class Aec3Stream:
-    """Drop-in for sounddevice.RawInputStream(callback=cb, blocksize=block, dtype=int16, mono)."""
+    """Drop-in for sounddevice.RawInputStream(callback=cb, blocksize=block, dtype=int16, mono).
+    On Linux uses PipeWire + LiveKit WebRTC AEC3; on Windows falls back cleanly to sounddevice WASAPI mic."""
 
     def __init__(self, callback, blocksize: int = 512, noise_suppression: bool = True):
+        import sys as _sys
+        self._cb = callback
+        self._blocksize = blocksize
+        self._block_bytes = blocksize * 2
+        self._win_stream = None
+        self._procs: list[subprocess.Popen] = []
+        self._stop = threading.Event()
+        self.active = False
+        self.cpu = 0.0          # share of one core spent in AEC3, smoothed
+        if _sys.platform == "win32":
+            self.mic_dev, self.ref_dev = "default", ""
+            self._rtc = None
+            self._apm = None
+            self._ref = collections.deque(maxlen=50)
+            self._lock = threading.Lock()
+            return
         from livekit import rtc
         self._rtc = rtc
-        self._cb = callback
-        self._block_bytes = blocksize * 2
         self._apm = rtc.AudioProcessingModule(echo_cancellation=True, noise_suppression=noise_suppression,
                                               high_pass_filter=True, auto_gain_control=False)
         self.mic_dev, self.ref_dev = pick_devices()
@@ -85,13 +100,22 @@ class Aec3Stream:
             raise RuntimeError("no microphone or speaker found")
         self._ref = collections.deque(maxlen=50)   # up to 500 ms of speaker frames
         self._lock = threading.Lock()
-        self._procs: list[subprocess.Popen] = []
-        self._stop = threading.Event()
-        self.active = False
-        self.cpu = 0.0          # share of one core spent in AEC3, smoothed
 
     # -- sounddevice-like API
     def start(self):
+        import sys as _sys
+        if _sys.platform == "win32":
+            import sounddevice as sd
+            def _sd_cb(indata, frames, time_info, status):
+                if not self._stop.is_set():
+                    self._cb(bytes(indata), frames, time_info, status)
+            self._win_stream = sd.RawInputStream(
+                samplerate=SR, channels=1, dtype="int16",
+                blocksize=self._blocksize, callback=_sd_cb,
+            )
+            self._win_stream.start()
+            self.active = True
+            return
         self._procs = [_parec(self.mic_dev, "Delilah mic (AEC3)"), _parec(self.ref_dev, "Delilah speaker ref")]
         self.active = True
         threading.Thread(target=self._ref_loop, daemon=True, name="aec3-ref").start()
@@ -100,6 +124,11 @@ class Aec3Stream:
     def stop(self):
         self._stop.set()
         self.active = False
+        if self._win_stream is not None:
+            try:
+                self._win_stream.stop()
+            except Exception:
+                pass
         for p in self._procs:
             try:
                 p.terminate()
@@ -107,6 +136,12 @@ class Aec3Stream:
                 pass
 
     def close(self):
+        if self._win_stream is not None:
+            try:
+                self._win_stream.close()
+            except Exception:
+                pass
+            self._win_stream = None
         for p in self._procs:
             try:
                 p.wait(timeout=1)

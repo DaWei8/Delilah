@@ -423,7 +423,32 @@ def _send_whatsapp_cdp(search_name: str, msg_text: str, display_name: str) -> tu
                 if not clicked:
                     return False, f"Couldn't find a WhatsApp chat matching '{search_name}'."
 
-            # 2) Wait for #main footer compose box to mount & focus it (NEVER the search box!)
+            # 2) STRICT SAFETY GATE: verify #main header actually matches target BEFORE typing/sending!
+            header_ok = False
+            actual_hdr = ""
+            for _ in range(18):
+                time.sleep(0.11)
+                hres = cdp.eval_js(f"""(() => {{
+                    const target = ({target_json}).trim().toLowerCase();
+                    const norm = s => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+                    const hdr = document.querySelector('#main header');
+                    if (!hdr) return {{ ok: false, name: '' }};
+                    const els = Array.from(hdr.querySelectorAll('span[title], [dir="auto"]'));
+                    const names = els.map(e => (e.getAttribute('title') || e.textContent || '').trim()).filter(Boolean);
+                    const matched = names.some(raw => {{
+                        const t = norm(raw);
+                        return t === target || (target.length >= 3 && (t.includes(target) || target.includes(t)));
+                    }});
+                    return {{ ok: matched, name: names[0] || '' }};
+                }})()""") or {}
+                actual_hdr = str(hres.get("name") or "")
+                if hres.get("ok"):
+                    header_ok = True
+                    break
+            if not header_ok:
+                return False, f"Aborted send: open WhatsApp chat is '{actual_hdr or 'none'}', not '{search_name}'."
+
+            # 3) Wait for #main footer compose box to mount & focus it (NEVER the search box!)
             box_ready = False
             for _ in range(15):
                 time.sleep(0.1)
@@ -525,13 +550,8 @@ def _launch_whatsapp_with_cdp() -> bool:
 
 
 def send_whatsapp_desktop(recipient: str, body: str) -> tuple[bool, str]:
-    """Send via WhatsApp Desktop Electron CDP DOM first (exact selectors, background-capable);
-    fall back to desktop focus + paste if WhatsApp was started without remote debugging."""
-    import time
+    """Send via WhatsApp Desktop Electron CDP DOM (strict #main header verification; zero blind clicks)."""
     import apps
-    import clipboard
-    import persona
-    import screen_control
 
     info = resolve_recipient(recipient)
     search_name = (info.get("whatsapp_handle") or info.get("name") or recipient).strip()
@@ -545,7 +565,7 @@ def send_whatsapp_desktop(recipient: str, body: str) -> tuple[bool, str]:
     if cdp_res is not None:
         return cdp_res
 
-    # 1) Focus already-open WhatsApp Desktop if running; otherwise launch it WITH CDP enabled
+    # 1) If WhatsApp isn't running, launch it WITH CDP enabled so exact DOM targeting works immediately
     idx = apps.AppIndex()
     wa_app, _ = idx.match("WhatsApp Desktop")
     if not wa_app:
@@ -558,125 +578,13 @@ def send_whatsapp_desktop(recipient: str, body: str) -> tuple[bool, str]:
             cdp_res = _send_whatsapp_cdp(search_name, msg_text, display_name)
             if cdp_res is not None:
                 return cdp_res
-        else:
-            apps.launch(wa_app)
-    time.sleep(0.8 if already_open else 1.8)
+        return False, "WhatsApp Desktop started, but CDP port 9223 wasn't ready — please try again in a moment."
 
-    def _wa_win() -> tuple[str, int, int, int, int] | None:
-        import os, subprocess
-        env = dict(os.environ)
-        env.setdefault("DISPLAY", ":0")
-        try:
-            wids = subprocess.check_output(
-                ["xdotool", "search", "--onlyvisible", "--name", "WhatsApp"],
-                env=env, stderr=subprocess.DEVNULL, timeout=1.2,
-            ).decode().strip().splitlines()
-            if not wids:
-                return None
-            wid = wids[-1].strip()
-            geo = subprocess.check_output(
-                ["xdotool", "getwindowgeometry", "--shell", wid],
-                env=env, stderr=subprocess.DEVNULL, timeout=1.2,
-            ).decode()
-            vals = {}
-            for ln in geo.splitlines():
-                if "=" in ln:
-                    k, v = ln.split("=", 1)
-                    vals[k.strip()] = int(v.strip())
-            if all(k in vals for k in ("X", "Y", "WIDTH", "HEIGHT")):
-                return wid, vals["X"], vals["Y"], vals["WIDTH"], vals["HEIGHT"]
-        except Exception:
-            pass
-        return None
-
-    def _wa_click(rx: int, ry: int):
-        import os, subprocess
-        env = dict(os.environ)
-        env.setdefault("DISPLAY", ":0")
-        info_w = _wa_win()
-        if info_w:
-            wid, _, _, _, _ = info_w
-            try:
-                subprocess.run(
-                    ["xdotool", "windowactivate", "--sync", wid, "mousemove", "--window", wid, str(rx), str(ry), "click", "1"],
-                    env=env, timeout=2.0, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                )
-                return
-            except Exception:
-                pass
-        screen_control.click_at(rx, ry)
-
-    def _paste(txt: str):
-        import os, shutil, subprocess
-        persona.copy_to_clipboard(txt)
-        if shutil.which("xclip"):
-            try:
-                env = dict(os.environ)
-                env.setdefault("DISPLAY", ":0")
-                subprocess.Popen(
-                    ["xclip", "-selection", "clipboard"],
-                    stdin=subprocess.PIPE, env=env,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                ).communicate(input=txt.encode("utf-8"), timeout=1.5)
-            except Exception:
-                pass
-        time.sleep(0.15)
-        clipboard.ydotool_keys([], ["ctrl+v"])
-
-    win_info = _wa_win()
-
-    # 2) Find and open contact chat via screen control first, falling back to WhatsApp search
-    chat_opened = False
-    hit = screen_control.find_on_screen(search_name, allow_portal=False)
-    if hit and hit[1] > 140:
-        screen_control.click_at(hit[0], hit[1])
-        chat_opened = True
-        time.sleep(0.7)
-
-    if not chat_opened:
-        srch = screen_control.find_on_screen("Search", allow_portal=False)
-        if srch:
-            screen_control.click_at(srch[0], srch[1])
-        elif win_info:
-            _wa_click(int(win_info[3] * 0.18), 115)
-        else:
-            clipboard.ydotool_keys([], ["ctrl+alt+slash"])
-        time.sleep(0.35)
-        clipboard.ydotool_keys([], ["ctrl+a"])
-        clipboard.ydotool_keys([], ["BackSpace"])
-        time.sleep(0.15)
-        _paste(search_name)
-        time.sleep(1.1)
-
-        hit2 = screen_control.find_on_screen(search_name, allow_portal=False)
-        if hit2 and hit2[1] > 180:
-            screen_control.click_at(hit2[0], hit2[1])
-        elif win_info:
-            # First chat result sits below the filter chips (~y=215 in WhatsApp Desktop)
-            _wa_click(int(win_info[3] * 0.18), 215)
-        else:
-            clipboard.ydotool_keys([], ["Return"])
-        time.sleep(0.7)
-
-    # 3) Ensure compose box is focused (exact window-relative click or OCR), paste & send
-    if win_info:
-        _wa_click(int(win_info[3] * 0.65), win_info[4] - 34)
-    else:
-        box = (
-            screen_control.find_on_screen("Type a message", allow_portal=False)
-            or screen_control.find_on_screen("Write a message", allow_portal=False)
-        )
-        if box:
-            screen_control.click_at(box[0], box[1])
-    time.sleep(0.25)
-
-    _paste(msg_text)
-    time.sleep(0.35)
-    ok_send = clipboard.ydotool_keys(["28:1", "28:0"], ["Return"])
-    if ok_send:
-        store.bump_contact_interaction(display_name)
-        return True, f"Sent WhatsApp message to {display_name}."
-    return False, f"Typed message in WhatsApp Desktop for {display_name}, but couldn't press Enter."
+    # Never blindly click coordinates & press Enter when CDP is off (prevents sending to the wrong chat!)
+    return False, (
+        "WhatsApp Desktop was opened before exact chat targeting was enabled. "
+        "Close and reopen WhatsApp Desktop once so Delilah can verify the recipient before sending."
+    )
 
 
 def dispatch_reply(channel: str, recipient: str, body: str, subject: str = "") -> tuple[bool, str]:

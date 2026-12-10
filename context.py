@@ -10,6 +10,7 @@ import datetime as dt
 import json
 import re
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -36,6 +37,15 @@ def _run(cmd, timeout=1.5) -> str:
 
 # ------------------------------------------------------------------ focused window
 def focused_window(fast_only: bool = False) -> dict:
+    if sys.platform == "win32":
+        try:
+            import win_platform
+            w = win_platform.active_window()
+            if w and (w.get("title") or w.get("app")):
+                return w
+        except Exception:
+            pass
+        return {}
     try:
         import mem_governor
         cls, title = mem_governor.x11_active_window()

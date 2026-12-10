@@ -1125,6 +1125,13 @@ _BIG_NEEDS_MB = 6200
 
 
 def _mem_available_mb() -> int:
+    import sys as _sys
+    if _sys.platform == "win32":
+        try:
+            import win_platform
+            return win_platform.mem_available_mb()
+        except Exception:
+            return 4096
     try:
         with open("/proc/meminfo", "r", encoding="ascii", errors="ignore") as f:
             for ln in f:
