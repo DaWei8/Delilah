@@ -1,9 +1,7 @@
-name: Windows CI & Portable Release
+name: Windows Portable Release
 
 on:
   push:
-    branches:
-      - main
     tags:
       - "v*"
   workflow_dispatch:
@@ -11,6 +9,8 @@ on:
 jobs:
   windows-build:
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -20,44 +20,18 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install Windows core test dependencies
+      - name: Install Windows verification dependencies
         shell: pwsh
         run: |
           python -m pip install --upgrade pip --quiet
-          python -m pip install --prefer-binary PyQt6 numpy scipy onnxruntime psutil rapidfuzz soundfile tokenizers --quiet
+          python -m pip install --prefer-binary PyQt6 QtAwesome QtPy pillow qrcode PyYAML huggingface_hub numpy scipy onnxruntime psutil rapidfuzz soundfile tokenizers --quiet
 
-      - name: Compile and run real Windows smoke tests
+      - name: Run full Windows verification suite
         shell: pwsh
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          python -m py_compile win_platform.py paths.py config.py store.py mem_governor.py context.py apps.py media.py aec3.py meetings.py tts_worker.py sysmon.py speaker_id.py overlay.py assistant.py hub.py updater.py
-          python -c "
-          import tempfile, pathlib
-          from PyQt6.QtWidgets import QApplication
-          import win_platform, paths, store, sysmon, mem_governor, apps, overlay, pill_ds
-
-          assert win_platform.IS_WIN
-          assert win_platform.mem_available_mb() > 100
-          snap = sysmon.snapshot(0.1)
-          assert snap['mem_total_gb'] > 0 and 'cpu_pct' in snap
-          win_apps = apps.AppIndex()
-          assert len(win_apps.apps) > 0
-
-          # Test authenticated TCP command bus
-          srv, port = win_platform.start_cmd_bus_tcp(lambda r: {'ok': True, 'reply': r.get('cmd')})
-          assert win_platform.send_cmd_bus_tcp({'cmd': 'ping'}) == {'ok': True, 'reply': 'ping'}
-          srv.close()
-
-          # Test PyQt6 Pill Overlay + Windows QRegion click-through mask
-          app = QApplication([])
-          ov = overlay.Overlay()
-          ov.show()
-          ov._update_input_mask(ov._current_rect(), 13.0)
-          app.processEvents()
-          ov.close()
-          print('WINDOWS_CI_SMOKE_PASS:', snap['cpu_pct'], 'CPU,', snap['mem_total_gb'], 'GB RAM,', len(win_apps.apps), 'apps')
-          "
+          python tools/prove_cross_platform.py --native
 
       - name: Package portable Windows bundle
         shell: pwsh
