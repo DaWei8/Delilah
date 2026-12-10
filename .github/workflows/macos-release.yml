@@ -1,0 +1,73 @@
+name: macOS CI & Portable Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  macos-build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install macOS core test dependencies
+        run: |
+          python -m pip install --upgrade pip --quiet
+          python -m pip install --prefer-binary PyQt6 numpy scipy onnxruntime psutil rapidfuzz soundfile tokenizers --quiet
+
+      - name: Compile and run real macOS smoke tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m py_compile mac_platform.py paths.py config.py store.py mem_governor.py context.py apps.py media.py aec3.py meetings.py tts_worker.py sysmon.py speaker_id.py overlay.py assistant.py hub.py updater.py
+          python - << 'EOF'
+          from PyQt6.QtWidgets import QApplication
+          import mac_platform, paths, store, sysmon, mem_governor, apps, overlay
+
+          assert mac_platform.IS_MAC
+          assert mac_platform.mem_available_mb() > 100
+          snap = sysmon.snapshot(0.1)
+          assert snap["mem_total_gb"] > 0 and "cpu_pct" in snap
+          mac_apps = apps.AppIndex()
+          assert len(mac_apps.apps) > 0
+
+          app = QApplication([])
+          ov = overlay.Overlay()
+          ov.show()
+          ov._update_input_mask(ov._current_rect(), 13.0)
+          app.processEvents()
+          ov.close()
+          print("MACOS_CI_SMOKE_PASS:", snap["cpu_pct"], "CPU,", snap["mem_total_gb"], "GB RAM,", len(mac_apps.apps), "apps")
+          EOF
+
+      - name: Package portable macOS bundle
+        run: |
+          mkdir -p dist/Delilah-macOS
+          rsync -a --exclude='.git' --exclude='dist' --exclude='.venv' --exclude='models' --exclude='__pycache__' ./ dist/Delilah-macOS/
+          (cd dist/Delilah-macOS && zip -rq ../Delilah-macOS.zip .)
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Delilah-macOS
+          path: |
+            dist/Delilah-macOS.zip
+            install_macos.sh
+
+      - name: Publish to GitHub Release (on version tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/Delilah-macOS.zip
+            install_macos.sh

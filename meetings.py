@@ -1138,6 +1138,12 @@ def _mem_available_mb() -> int:
             return win_platform.mem_available_mb()
         except Exception:
             return 4096
+    if _sys.platform == "darwin":
+        try:
+            import mac_platform
+            return mac_platform.mem_available_mb()
+        except Exception:
+            return 4096
     try:
         with open("/proc/meminfo", "r", encoding="ascii", errors="ignore") as f:
             for ln in f:

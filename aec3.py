@@ -86,8 +86,8 @@ class Aec3Stream:
         self._stop = threading.Event()
         self.active = False
         self.cpu = 0.0          # share of one core spent in AEC3, smoothed
-        if _sys.platform == "win32":
-            self.mic_dev, self.ref_dev = "default", "wasapi-loopback"
+        if _sys.platform in ("win32", "darwin"):
+            self.mic_dev, self.ref_dev = "default", ("wasapi-loopback" if _sys.platform == "win32" else "coreaudio-loopback")
             self._rtc = None
             self._apm = None
             self._ref = collections.deque(maxlen=50)
@@ -156,10 +156,33 @@ class Aec3Stream:
                 except Exception:
                     pass
 
+    def _mac_loopback_loop(self):
+        """Optional macOS speaker loopback capture via BlackHole virtual audio device (if installed)."""
+        if self._ref_cb is None:
+            return
+        try:
+            import sounddevice as sd
+            devs = sd.query_devices()
+            bh_idx = next(
+                (i for i, d in enumerate(devs) if "blackhole" in str(d.get("name", "")).lower() and d.get("max_input_channels", 0) > 0),
+                None,
+            )
+            if bh_idx is None:
+                return
+            def _ref_cb_sd(indata, _frames, _time_info, _status):
+                if not self._stop.is_set():
+                    self._ref_cb(bytes(indata))
+            with sd.RawInputStream(samplerate=SR, channels=1, dtype="int16",
+                                   blocksize=self._blocksize, device=bh_idx, callback=_ref_cb_sd):
+                while not self._stop.is_set():
+                    self._stop.wait(0.2)
+        except Exception as e:
+            print(f"[aec3] macOS BlackHole loopback skipped: {e}", flush=True)
+
     # -- sounddevice-like API
     def start(self):
         import sys as _sys
-        if _sys.platform == "win32":
+        if _sys.platform in ("win32", "darwin"):
             import sounddevice as sd
             def _sd_cb(indata, frames, time_info, status):
                 if not self._stop.is_set():
@@ -171,7 +194,8 @@ class Aec3Stream:
             self._win_stream.start()
             self.active = True
             if self._ref_cb is not None:
-                threading.Thread(target=self._win_loopback_loop, daemon=True, name="win-wasapi-ref").start()
+                fn = self._win_loopback_loop if _sys.platform == "win32" else self._mac_loopback_loop
+                threading.Thread(target=fn, daemon=True, name="os-loopback-ref").start()
             return
         self._procs = [_parec(self.mic_dev, "Delilah mic (AEC3)"), _parec(self.ref_dev, "Delilah speaker ref")]
         self.active = True
