@@ -315,7 +315,7 @@ def run_os_fullstack_test(target_os: str, native: bool = False) -> dict:
         else:
             os.environ["DELILAH_HOME"] = str(sb / "native_home")
 
-        os.environ["DELILAH_MODELS"] = str(ROOT / "models")
+        os.environ.setdefault("DELILAH_MODELS", str(ROOT / "models"))
 
         # 1. Paths & OS folder isolation
         import paths
@@ -357,6 +357,13 @@ def run_os_fullstack_test(target_os: str, native: bool = False) -> dict:
 
         # 4. App indexing, fuzzy matching & media control
         import apps, media
+        if sys.platform.startswith("linux") and not any(d.is_dir() and any(d.glob("*.desktop")) for d in apps.APP_DIRS):
+            sim_apps = sb / "sim_applications"
+            sim_apps.mkdir(parents=True, exist_ok=True)
+            (sim_apps / "delilah-test.desktop").write_text(
+                "[Desktop Entry]\nType=Application\nName=Text Editor\nExec=gedit\n", encoding="utf-8"
+            )
+            apps.APP_DIRS.append(sim_apps)
         idx = apps.AppIndex()
         assert len(idx.apps) > 0, f"No apps indexed on {target_os}"
         _ = media.control("play_pause")
@@ -372,8 +379,10 @@ def run_os_fullstack_test(target_os: str, native: bool = False) -> dict:
         finally:
             srv_sock.close()
 
-        # 6. Neural ONNX Speaker Identity + Voiceprint Persistence (if model present)
+        # 6. Neural ONNX Speaker Identity + DSP Fallback + Voiceprint Persistence
         import numpy as np, speaker_id
+        if not speaker_id.model_path().is_file():
+            speaker_id._download_attempted = True  # test fast 64-D DSP fallback in CI when weights aren't downloaded
         spk_status = "dsp-fallback"
         rng = np.random.default_rng(42)
         t_axis = np.linspace(0, 2.5, int(2.5 * 16000), dtype=np.float32)
