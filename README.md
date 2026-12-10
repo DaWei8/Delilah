@@ -24,6 +24,7 @@ Your personal data — conversations, meeting transcripts, voiceprints, memory, 
   - [Settings & Personal Data Locations](#settings--personal-data-locations)
 - [What You Can Do With Delilah (Full Feature List)](#what-you-can-do-with-delilah-full-feature-list)
 - [What Delilah Can't Do (Limits & Boundaries)](#what-delilah-cant-do-limits--boundaries)
+- [Author](#author)
 
 ---
 
