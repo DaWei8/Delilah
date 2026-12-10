@@ -1,5 +1,7 @@
 # Delilah
 
+Built by **madebydara** — X / Twitter: [@kingdavid7xe7](https://x.com/kingdavid7xe7)
+
 **Delilah** is a privacy-first, local desktop voice assistant, floating command pill, and productivity hub for **Linux, Windows, and macOS**.
 
 Your personal data — conversations, meeting transcripts, voiceprints, memory, tasks, notes, and finance logs — stays strictly on your computer.
@@ -361,3 +363,9 @@ Your personal data is stored outside the program folder so code updates never ov
   - On **macOS**, recording remote participants' audio in online calls requires installing **BlackHole 2ch** (in-person room meetings and mic capture work out of the box).
 - **Speaker recognition accuracy:** Very short one-word responses (`"yeah"`, `"okay"`) or two people talking loudly over each other at the exact same instant may occasionally be attributed to the nearest speaker; renaming a speaker once improves future accuracy.
 - **Heavy optional models:** Larger optional meeting-note models require sufficient free RAM and automatically step down to lighter models on 8 GB laptops so your computer stays responsive.
+
+---
+
+## Author
+
+- **madebydara** — X / Twitter: [@kingdavid7xe7](https://x.com/kingdavid7xe7) · GitHub: [@DaWei8](https://github.com/DaWei8)
