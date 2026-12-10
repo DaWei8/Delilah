@@ -46,11 +46,20 @@ def trim_heap():
 
 
 def mem_available_mb() -> float:
-    """Fast 0.02 ms read of /proc/meminfo (Linux) or GlobalMemoryStatusEx (Windows) in MB."""
+    """Fast read of /proc/meminfo (Linux), GlobalMemoryStatusEx (Windows), or vm_stat (macOS) in MB."""
     if sys.platform == "win32":
         try:
             import win_platform
             mb = win_platform.mem_available_mb()
+            if mb > 0:
+                return float(mb)
+        except Exception:
+            pass
+        return 4096.0
+    if sys.platform == "darwin":
+        try:
+            import mac_platform
+            mb = mac_platform.mem_available_mb()
             if mb > 0:
                 return float(mb)
         except Exception:
@@ -118,7 +127,7 @@ def _init_x11_reader():
     if _x11_ctx is not None:
         return _x11_ctx or None
     _x11_ctx = False
-    if sys.platform == "win32" or not os.environ.get("DISPLAY"):
+    if sys.platform in ("win32", "darwin") or not os.environ.get("DISPLAY"):
         return None
     try:
         lib = ctypes.CDLL("libX11.so.6")

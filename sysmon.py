@@ -25,11 +25,17 @@ def _read_text(path: Path) -> str:
 
 
 def _system_mem_kb() -> tuple[int, int]:
-    """Return (total_kb, available_kb) from /proc/meminfo (Linux) or GlobalMemoryStatusEx (Windows)."""
+    """Return (total_kb, available_kb) on Linux, Windows, or macOS."""
     if sys.platform == "win32":
         try:
             import win_platform
             return win_platform.mem_stats_kb()
+        except Exception:
+            return 0, 0
+    if sys.platform == "darwin":
+        try:
+            import mac_platform
+            return mac_platform.mem_stats_kb()
         except Exception:
             return 0, 0
     total = avail = 0
@@ -58,6 +64,15 @@ def _total_cpu_jiffies() -> tuple[int, int]:
         except Exception:
             pass
         return 1, 1
+    if sys.platform == "darwin":
+        try:
+            import psutil
+            ct = psutil.cpu_times()
+            total = int((ct.user + ct.nice + ct.system + ct.idle) * 100)
+            idle = int(ct.idle * 100)
+            return max(1, total), max(0, idle)
+        except Exception:
+            return 1, 1
     first = _read_text(Path("/proc/stat")).splitlines()[0]
     parts = [int(x) for x in first.split()[1:9]]
     total = sum(parts)
@@ -67,7 +82,7 @@ def _total_cpu_jiffies() -> tuple[int, int]:
 
 def _read_proc_samples() -> dict[int, tuple[str, int, int]]:
     """Return {pid: (comm, cpu_jiffies, rss_kb)} for all readable /proc/<pid> entries."""
-    if sys.platform == "win32":
+    if sys.platform in ("win32", "darwin"):
         try:
             import psutil
             out_w: dict[int, tuple[str, int, int]] = {}

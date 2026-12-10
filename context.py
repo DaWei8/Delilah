@@ -46,6 +46,15 @@ def focused_window(fast_only: bool = False) -> dict:
         except Exception:
             pass
         return {}
+    if sys.platform == "darwin":
+        try:
+            import mac_platform
+            w = mac_platform.active_window()
+            if w and (w.get("title") or w.get("app")):
+                return w
+        except Exception:
+            pass
+        return {}
     try:
         import mem_governor
         cls, title = mem_governor.x11_active_window()

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -93,6 +94,16 @@ def load_apps():
         import win_platform
         out = []
         for row in win_platform.list_windows_apps():
+            out.append(App(
+                id=row["desktop"], name=row["name"], generic=row.get("generic", ""),
+                keywords=row.get("keywords", []), exec_bin=row.get("exec", ""),
+                wm_class=row.get("wm_class", ""), web=False,
+            ))
+        return out
+    if sys.platform == "darwin":
+        import mac_platform
+        out = []
+        for row in mac_platform.list_macos_apps():
             out.append(App(
                 id=row["desktop"], name=row["name"], generic=row.get("generic", ""),
                 keywords=row.get("keywords", []), exec_bin=row.get("exec", ""),
@@ -222,6 +233,9 @@ def focus_running_app(app: App) -> bool:
             if q and win_platform.focus_window_by_name(q):
                 return True
         return False
+    if sys.platform == "darwin":
+        import mac_platform
+        return mac_platform.focus_app(app.name)
     if app.web:
         # A web app shares the browser's process, so "the browser is running" says nothing about it.
         # Only its own window counts; otherwise the caller launches it.
@@ -311,6 +325,10 @@ def launch(app: App, force_new: bool = False):
         import win_platform
         if app.exec_bin:
             win_platform.open_target(app.exec_bin)
+        return
+    if sys.platform == "darwin":
+        import mac_platform
+        mac_platform.launch_app(app.exec_bin or app.name)
         return
     subprocess.Popen(["gtk-launch", app.id], start_new_session=True,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

@@ -11,7 +11,7 @@ import urllib.request
 
 
 def _list_players() -> list[str]:
-    if sys.platform == "win32":
+    if sys.platform in ("win32", "darwin"):
         return []
     try:
         out = subprocess.check_output(
@@ -97,6 +97,19 @@ def control(cmd: str) -> tuple[bool, str]:
             ok = win_platform.media_control(cmd)
             return ok, msgs[cmd] if ok else "Media key failed."
         return False, "Now-playing metadata requires a media session."
+    if sys.platform == "darwin":
+        import mac_platform
+        msgs = {
+            "play_pause": "Toggled playback.",
+            "pause": "Paused media.",
+            "play": "Resumed media.",
+            "next": "Skipped to next track.",
+            "previous": "Back to previous track.",
+        }
+        if cmd in msgs:
+            ok = mac_platform.media_control(cmd)
+            return ok, msgs[cmd] if ok else "No active Spotify or Music player."
+        return False, "Now-playing metadata requires an active media player."
     p = _pick_player()
     if not p:
         return False, "No active media player found."
@@ -202,6 +215,19 @@ def _kind(dest: str, ident: str, url: str, art_path: str) -> str:
 def get_now_playing() -> dict | None:
     """{'player', 'title', 'artist', 'status', 'kind', 'art', 'length', 'position', 't'} or None.
     length/position are seconds; position was sampled at time.monotonic() == t."""
+    if sys.platform == "darwin":
+        import mac_platform
+        msgs = {
+            "play_pause": "Toggled playback.",
+            "pause": "Paused media.",
+            "play": "Resumed media.",
+            "next": "Skipped to next track.",
+            "previous": "Back to previous track.",
+        }
+        if cmd in msgs:
+            ok = mac_platform.media_control(cmd)
+            return ok, msgs[cmd] if ok else "No active Spotify or Music player."
+        return False, "Now-playing metadata requires an active media player."
     p = _pick_player()
     if not p:
         return None

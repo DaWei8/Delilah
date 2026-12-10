@@ -1955,7 +1955,7 @@ class Overlay(QWidget):
         rects = _rounded_rect_strips(r.x(), r.y(), r.width(), r.height(), min(rad + m, r.height() / 2))
         rects += [(g.x(), g.y(), g.width(), g.height()) for g in kids]
         import sys as _sys
-        if _sys.platform == "win32":
+        if _sys.platform in ("win32", "darwin"):
             from PyQt6.QtGui import QRegion
             reg = QRegion()
             for rx, ry, rw, rh in rects:
