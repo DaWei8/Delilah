@@ -3277,7 +3277,7 @@ class Overlay(QWidget):
         ds.text(p, QRectF(x, cy - 21, cx - x - 8, 22), greet, "title", ds.INK["1"])
         # second line: date · listening bars · hint
         y = cy + 2
-        date = time.strftime("%a %-d %b")
+        date = time.strftime("%a ") + str(time.localtime().tm_mday) + time.strftime(" %b")
         dw = ds.text_w(date, "caption") + 2
         ds.text(p, QRectF(x, y, dw, 18), date, "caption", ds.INK["3"], elide=False)
         bx = x + dw + 10

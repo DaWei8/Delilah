@@ -793,7 +793,7 @@ class MeetingsPage(Page):
         start = dt.datetime.fromtimestamp(r["started"])
         dur = int(((r["ended"] or time.time()) - r["started"]) // 60)
         tpl_name = self.m.get_template(r.get("template", "general"))["name"]
-        bits = [start.strftime("%a %-d %b, %H:%M"), f"{dur} min", "Call" if r["mode"] == "online" else "In person"]
+        bits = [f"{start:%a} {start.day} {start:%b, %H:%M}", f"{dur} min", "Call" if r["mode"] == "online" else "In person"]
         if r.get("template", "general") != "general":
             bits.append(tpl_name)
         if r.get("has_jots"):
@@ -816,7 +816,7 @@ class MeetingsPage(Page):
             "title": r["title"], "sub": "  ·  ".join(bits), "data": r["id"], "pill": pill, "actions": acts,
             "icon": "record" if r["mode"] == "online" else "meeting",
             "color": {"ready": "accent", "failed": "bad", "recording": "bad"}.get(st, "warn"),
-            "right": start.strftime("%-d %b"), "tip": "Open Granola notepad, recipes & transcript",
+            "right": f"{start.day} {start:%b}", "tip": "Open Granola notepad, recipes & transcript",
         }
 
     def _row_action(self, key: str, mid):
@@ -922,7 +922,7 @@ class MeetingsPage(Page):
 
         self.d_title.setText(mt["title"])
         self.d_meta.setText(
-            f"{start.strftime('%A %-d %B %Y, %H:%M')}  ·  {dur} min  ·  "
+            f"{start:%A} {start.day} {start:%B %Y, %H:%M}  ·  {dur} min  ·  "
             f"{'Online call' if mt['mode'] == 'online' else 'In person'}  ·  {tpl_lbl}"
             + ("" if has_audio else "  ·  Transcript-only (audio purged)")
         )

@@ -539,7 +539,7 @@ class SchedulePage(Page):
     def _on_slot_click(self, slot_dt):
         self.kind.setCurrentText("Event")
         from when import clock
-        when_str = f"{slot_dt.strftime('%A %-d %B')} {clock(slot_dt, short=True).replace(' ', '').lower()}"
+        when_str = f"{slot_dt:%A} {slot_dt.day} {slot_dt:%B} {clock(slot_dt, short=True).replace(' ', '').lower()}"
         self.composer.input.setText(f"Meeting on {when_str}")
         self.composer.input.setFocus()
         self.composer.input.setSelection(0, 7)
@@ -575,7 +575,7 @@ class SchedulePage(Page):
     @staticmethod
     def _when_word(ts: float, all_day: bool = False) -> str:
         d = dt.datetime.fromtimestamp(ts)
-        day = d.strftime("%a %-d %b")
+        day = f"{d:%a} {d.day} {d:%b}"
         return day if all_day else f"{day}, {clock(d, short=True)}"
 
     def _on_item_moved(self, e: dict, new_start: float, undo: bool = False):
@@ -799,7 +799,7 @@ class SchedulePage(Page):
                           value_color="bad" if n_urg else "")
         nxt = next((e for e in events if dt.datetime.fromtimestamp(e["start"]).date() == today and e["start"] > now), None)
         self.k_today.set(str(n_today), f"Next: {nxt['title']} at {fmt_time(nxt['start'])}" if nxt else
-                         today.strftime("%A %-d %b"), tip=nxt["title"] if nxt else "")
+                         f"{today:%A} {today.day} {today:%b}", tip=nxt["title"] if nxt else "")
         n_ar = counts["alarm"] + counts["reminder"]
         nxt_ar = next((r for r in up if r["kind"] in ("alarm", "reminder") and r["status"] == "pending"), None)
         self.k_alarm.set(str(n_ar), f"{counts['timer']} timer{'s' if counts['timer'] != 1 else ''} running"

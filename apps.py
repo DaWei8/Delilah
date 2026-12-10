@@ -90,7 +90,7 @@ def _dirs_signature() -> list:
 
 
 def load_apps():
-    if os.name == "nt":
+    if sys.platform == "win32":
         import win_platform
         out = []
         for row in win_platform.list_windows_apps():
@@ -227,7 +227,7 @@ def _raise_window(pid: int = 0, wm_class: str = "", hint: str = "") -> bool:
 
 def focus_running_app(app: App) -> bool:
     """If `app` already has an open window, bring it to the front and return True."""
-    if os.name == "nt":
+    if sys.platform == "win32":
         import win_platform
         for q in (app.name, app.wm_class, Path(app.exec_bin).stem if app.exec_bin else ""):
             if q and win_platform.focus_window_by_name(q):
@@ -321,7 +321,7 @@ def focus_running_app(app: App) -> bool:
 def launch(app: App, force_new: bool = False):
     if not force_new and focus_running_app(app):
         return
-    if os.name == "nt":
+    if sys.platform == "win32":
         import win_platform
         if app.exec_bin:
             win_platform.open_target(app.exec_bin)

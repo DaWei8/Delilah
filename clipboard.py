@@ -1,9 +1,36 @@
-"""Wayland/X11 clipboard reader, dictation typing/editing, and GNOME window control."""
+"""Cross-platform clipboard reader, dictation typing/editing, and window control."""
 import subprocess
+import sys
 
 
 def read_clipboard(max_chars: int = 2000) -> str:
-    """Read current clipboard text via wl-paste (Wayland) or xclip (X11 fallback)."""
+    """Read current clipboard text on Windows (Win32), macOS (pbpaste), or Linux (wl-paste/xclip)."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            u32 = ctypes.windll.user32
+            k32 = ctypes.windll.kernel32
+            if u32.OpenClipboard(0):
+                try:
+                    h = u32.GetClipboardData(13)  # CF_UNICODETEXT
+                    if h:
+                        k32.GlobalLock.restype = ctypes.c_wchar_p
+                        ptr = k32.GlobalLock(h)
+                        if ptr:
+                            txt = str(ptr)
+                            k32.GlobalUnlock(h)
+                            return txt.strip()[:max_chars]
+                finally:
+                    u32.CloseClipboard()
+        except Exception:
+            pass
+        return ""
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.check_output(["pbpaste"], text=True, timeout=1.5, stderr=subprocess.DEVNULL)
+            return (out or "").strip()[:max_chars]
+        except Exception:
+            return ""
     for cmd in (["wl-paste", "--no-newline"], ["xclip", "-o", "-selection", "clipboard"]):
         try:
             out = subprocess.check_output(cmd, text=True, timeout=2, stderr=subprocess.DEVNULL)

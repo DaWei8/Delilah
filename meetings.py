@@ -736,8 +736,9 @@ def start(title: str = "", mode: str = "online", attendees: str = "", vocab: str
         if _current is not None:
             return _current.mid
         now = time.time()
+        _dt_now = dt.datetime.fromtimestamp(now)
         title = title.strip() or ("Meeting" if mode == "online" else "In-person meeting") + \
-            dt.datetime.fromtimestamp(now).strftime(" · %a %-d %b, %H:%M")
+            f" · {_dt_now:%a} {_dt_now.day} {_dt_now:%b, %H:%M}"
         tpl = (template or "general").strip().lower()
         with store.db() as con:
             cur = con.execute(
@@ -1520,7 +1521,8 @@ def _meeting_context_pack(mid: int, query: str = "", max_lines: int = 22) -> str
     if not m:
         return ""
     n = m.get("notes") or {}
-    when = dt.datetime.fromtimestamp(m["started"]).strftime("%a %-d %b %Y %H:%M")
+    _st = dt.datetime.fromtimestamp(m["started"])
+    when = f"{_st:%a} {_st.day} {_st:%b %Y %H:%M}"
     dur_m = max(1, int(((m.get("ended") or time.time()) - m["started"]) // 60))
     parts = [f"Meeting #{mid}: {m['title']} ({when}, {dur_m} min)"]
     spk = n.get("speakers") or {}
@@ -1745,7 +1747,8 @@ def write_markdown(mid: int) -> Path:
     m = get(mid)
     n = m["notes"] or {}
     NOTES_DIR.mkdir(parents=True, exist_ok=True)
-    when = dt.datetime.fromtimestamp(m["started"]).strftime("%A %-d %B %Y, %H:%M")
+    _st = dt.datetime.fromtimestamp(m["started"])
+    when = f"{_st:%A} {_st.day} {_st:%B %Y, %H:%M}"
     dur = fmt_t((m["ended"] or m["started"]) - m["started"])
     tpl_lbl = n.get("template_name") or get_template(m.get("template", "general"))["name"]
     out = [
@@ -1855,7 +1858,10 @@ def stop_playback():
         try:
             import os
             import signal
-            os.killpg(_player.pid, signal.SIGTERM)
+            if hasattr(os, "killpg"):
+                os.killpg(_player.pid, signal.SIGTERM)
+            else:
+                _player.terminate()
         except Exception:
             pass
     _player = None

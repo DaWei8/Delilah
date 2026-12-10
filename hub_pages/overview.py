@@ -112,7 +112,7 @@ class WeekBars(QWidget):
     def event(self, e):
         if e.type() == QEvent.Type.ToolTip:
             i = self._slot(e.pos().x())
-            tip = f"{self.bars[i][0].strftime('%A %-d %B')}\n{_hm(self.bars[i][1] * 3600)} tracked" if i >= 0 else ""
+            tip = f"{self.bars[i][0]:%A} {self.bars[i][0].day} {self.bars[i][0]:%B}\n{_hm(self.bars[i][1] * 3600)} tracked" if i >= 0 else ""
             QToolTip.showText(e.globalPos(), tip, self)
             return True
         return super().event(e)
@@ -458,7 +458,7 @@ class OverviewPage(Page):
                        and e["start"] >= time.time() - 1800)
         w_bit = f" · {self._weather_desc}" if self._weather_desc and "unavailable" not in self._weather_desc.lower() else ""
         self.sub.setText(
-            f"{now.strftime('%A %-d %B')} · "
+            f"{now:%A} {now.day} {now:%B} · "
             + (f"{n_today} event{'s' if n_today != 1 else ''} today" if n_today else "Clear schedule")
             + w_bit
         )

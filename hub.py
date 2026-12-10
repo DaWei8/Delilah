@@ -803,8 +803,8 @@ class Hub(QMainWindow):
         if self.clock_lbl.text() != t:
             self.clock_lbl.setText(t)
             self.day_lbl.setText(now.strftime("%A").upper())
-            self.date_lbl.setText(now.strftime("%-d %B"))
-            self.clock_wrap.setToolTip(now.strftime("%A %-d %B %Y"))
+            self.date_lbl.setText(f"{now.day} {now:%B}")
+            self.clock_wrap.setToolTip(f"{now:%A} {now.day} {now:%B %Y}")
 
     def apply_theme(self, name: str, persist: bool = True) -> dict:
         key = (name or "blue").strip().lower()

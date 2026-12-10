@@ -25,7 +25,8 @@ def _ago(t: float) -> str:
         return f"{int(s // 60)} min ago"
     if s < 86400:
         return f"{int(s // 3600)} h ago"
-    return time.strftime("%-d %b", time.localtime(t))
+    lt = time.localtime(t)
+    return f"{lt.tm_mday} {time.strftime('%b', lt)}"
 
 
 class ClipboardPage(Page):

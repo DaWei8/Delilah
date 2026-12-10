@@ -44,7 +44,7 @@ def _when(ts: float) -> str:
         return f"Yesterday {_clock(ts)}"
     if 1 < days < 7:
         return f"{d.strftime('%a')} {_clock(ts)}"
-    return d.strftime("%-d %b")
+    return f"{d.day} {d:%b}"
 
 
 # ---------------------------------------------------------------------------------------------- planner
@@ -184,7 +184,7 @@ def news() -> dict:
                 "local": s.get("region") == "local"}
     names = {"morning": "Morning", "noon": "Midday", "evening": "Evening"}
     return {"edition": f"{names.get(ed.get('kind'), '')} edition · "
-                       f"{dt.date.fromisoformat(ed['day']).strftime('%a %-d %b')}",
+                       f"{dt.date.fromisoformat(ed['day']):%a} {dt.date.fromisoformat(ed['day']).day} {dt.date.fromisoformat(ed['day']):%b}",
             "recap": ed.get("recap") or "",
             "local": [card(s) for s in (ed.get("local") or [])],
             "global": [card(s) for s in (ed.get("global") or [])]}
@@ -286,7 +286,8 @@ def today() -> dict:
         mon = {k: m[k] for k in ("spent", "last_same", "daily", "daily_last", "total", "hide", "month", "pace")}
     except Exception:
         mon = None
-    return {"money": mon,"hello": f"{hello}{', ' + name if name else ''}", "date": dt.date.today().strftime("%A, %-d %B"),
+    _td = dt.date.today()
+    return {"money": mon,"hello": f"{hello}{', ' + name if name else ''}", "date": f"{_td:%A}, {_td.day} {_td:%B}",
             "next": nxt, "tasks": p["tasks"][:4], "counts": p["counts"], "alarms": p["alarms"][:3],
             "work": {"total_fmt": w["total_fmt"], "productive_pct": w["productive_pct"],
                      "top": w["activities"][0] if w["activities"] else None, "groups": w["groups"]},

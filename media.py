@@ -274,6 +274,8 @@ def focus_browser_tab(browser_pid: int, title: str) -> dict:
     """Ask the "Delilah Tabs" browser extension (browser-extension/, via browser_tabs_host.py)
     to switch to the tab named `title` (or any tab making sound). {} if it isn't installed."""
     import json, os, socket
+    if not hasattr(os, "getuid") or not hasattr(socket, "AF_UNIX"):
+        return {}
     run = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/delilah-{os.getuid()}"
     path = os.path.join(run, f"delilah-tabs-{browser_pid}.sock")
     if not os.path.exists(path):
