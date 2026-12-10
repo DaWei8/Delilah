@@ -100,16 +100,18 @@ if (-not (Test-Path $VenvPy)) {
     & $PythonExe -m venv $VenvDir
 }
 
-Write-Host "==> Installing Python packages (this may take a few minutes)..." -ForegroundColor Cyan
+Write-Host "==> Installing Python packages (using prebuilt Windows CPU wheels)..." -ForegroundColor Cyan
 & $VenvPy -m pip install --upgrade pip setuptools wheel --quiet
 $ReqFile = Join-Path $InstallDir "requirements.txt"
 if (Test-Path $ReqFile) {
     # Skip Linux-only packages on Windows cleanly
     $WinReqs = Join-Path $env:TEMP "delilah-win-reqs.txt"
     Get-Content $ReqFile | Where-Object { $_ -notmatch "^\s*(pygobject|dbus-python|evdev|python-xlib|livekit)\b" } | Set-Content $WinReqs
-    & $VenvPy -m pip install -r $WinReqs
+    & $VenvPy -m pip install --prefer-binary --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu -r $WinReqs
     Remove-Item -Force $WinReqs -ErrorAction SilentlyContinue
 }
+# Windows-native extras: WASAPI meeting loopback + fast process monitor
+& $VenvPy -m pip install --prefer-binary psutil pyaudiowpatch --quiet
 
 # 5. Seed user config with GitHub repo for 1-click updates in Hub -> Settings
 $ConfigDir = Join-Path $env:APPDATA "Delilah"
@@ -131,16 +133,20 @@ function New-Shortcut($Path, $Target, $Args, $WorkDir, $Desc) {
 }
 
 $StartMenu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Delilah"
+$StartupDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Startup"
 New-Item -ItemType Directory -Force -Path $StartMenu | Out-Null
+New-Item -ItemType Directory -Force -Path $StartupDir | Out-Null
 $Desktop = [Environment]::GetFolderPath("Desktop")
 
 $PyLaunch = if (Test-Path $VenvPyW) { $VenvPyW } else { $VenvPy }
 New-Shortcut (Join-Path $StartMenu "Delilah.lnk") $PyLaunch "`"$(Join-Path $InstallDir 'assistant.py')`"" $InstallDir "Delilah Local Voice Assistant"
 New-Shortcut (Join-Path $StartMenu "Delilah Hub.lnk") $PyLaunch "`"$(Join-Path $InstallDir 'hub.py')`"" $InstallDir "Delilah Hub Dashboard"
 New-Shortcut (Join-Path $Desktop "Delilah.lnk") $PyLaunch "`"$(Join-Path $InstallDir 'assistant.py')`"" $InstallDir "Delilah Local Voice Assistant"
+New-Shortcut (Join-Path $StartupDir "Delilah.lnk") $PyLaunch "`"$(Join-Path $InstallDir 'assistant.py')`"" $InstallDir "Delilah Local Voice Assistant"
 
 Write-Host ""
 Write-Host "Delilah is installed!" -ForegroundColor Green
 Write-Host "  - Double-click 'Delilah' on your Desktop or Start Menu to launch."
+Write-Host "  - Auto-starts silently on Windows login (remove from Startup folder anytime)."
 Write-Host "  - On first launch, Delilah Hub opens to download the local AI models."
 Write-Host "  - Personal data stays 100% local in: $ConfigDir"

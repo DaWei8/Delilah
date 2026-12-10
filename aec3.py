@@ -72,11 +72,13 @@ def _parec(dev: str, name: str) -> subprocess.Popen:
 
 class Aec3Stream:
     """Drop-in for sounddevice.RawInputStream(callback=cb, blocksize=block, dtype=int16, mono).
-    On Linux uses PipeWire + LiveKit WebRTC AEC3; on Windows falls back cleanly to sounddevice WASAPI mic."""
+    On Linux uses PipeWire + LiveKit WebRTC AEC3; on Windows uses sounddevice WASAPI mic + optional
+    pyaudiowpatch WASAPI speaker loopback for remote call audio."""
 
-    def __init__(self, callback, blocksize: int = 512, noise_suppression: bool = True):
+    def __init__(self, callback, blocksize: int = 512, noise_suppression: bool = True, ref_callback=None):
         import sys as _sys
         self._cb = callback
+        self._ref_cb = ref_callback
         self._blocksize = blocksize
         self._block_bytes = blocksize * 2
         self._win_stream = None
@@ -85,7 +87,7 @@ class Aec3Stream:
         self.active = False
         self.cpu = 0.0          # share of one core spent in AEC3, smoothed
         if _sys.platform == "win32":
-            self.mic_dev, self.ref_dev = "default", ""
+            self.mic_dev, self.ref_dev = "default", "wasapi-loopback"
             self._rtc = None
             self._apm = None
             self._ref = collections.deque(maxlen=50)
@@ -101,6 +103,59 @@ class Aec3Stream:
         self._ref = collections.deque(maxlen=50)   # up to 500 ms of speaker frames
         self._lock = threading.Lock()
 
+    def _win_loopback_loop(self):
+        """Capture Windows system speaker output via WASAPI loopback (pyaudiowpatch) -> 16 kHz mono int16."""
+        if self._ref_cb is None:
+            return
+        try:
+            import numpy as np
+            import pyaudiowpatch as pyaudio
+        except Exception:
+            return
+        pa = None
+        stream = None
+        try:
+            pa = pyaudio.PyAudio()
+            wasapi = pa.get_host_api_info_by_type(pyaudio.paWASAPI)
+            default_spk = pa.get_device_info_by_index(wasapi["defaultOutputDevice"])
+            loopback = default_spk
+            if not loopback.get("isLoopbackDevice"):
+                for dev in pa.get_loopback_device_info_generator():
+                    if default_spk["name"] in dev["name"]:
+                        loopback = dev
+                        break
+            sr_in = int(loopback["defaultSampleRate"])
+            ch_in = max(1, int(loopback["maxInputChannels"]))
+            chunk_in = max(320, int(sr_in * 0.02))
+            stream = pa.open(
+                format=pyaudio.paInt16, channels=ch_in, rate=sr_in,
+                input=True, frames_per_buffer=chunk_in, input_device_index=loopback["index"],
+            )
+            while not self._stop.is_set():
+                raw = stream.read(chunk_in, exception_on_overflow=False)
+                arr = np.frombuffer(raw, dtype=np.int16)
+                if ch_in > 1:
+                    arr = arr.reshape(-1, ch_in).mean(axis=1).astype(np.int16)
+                if sr_in != SR and arr.size > 0:
+                    n_out = max(1, int(round(arr.size * SR / sr_in)))
+                    idx = np.linspace(0, arr.size - 1, n_out)
+                    arr = np.interp(idx, np.arange(arr.size), arr.astype(np.float32)).astype(np.int16)
+                self._ref_cb(arr.tobytes())
+        except Exception as e:
+            print(f"[aec3] Windows WASAPI loopback skipped: {e}", flush=True)
+        finally:
+            if stream is not None:
+                try:
+                    stream.stop_stream()
+                    stream.close()
+                except Exception:
+                    pass
+            if pa is not None:
+                try:
+                    pa.terminate()
+                except Exception:
+                    pass
+
     # -- sounddevice-like API
     def start(self):
         import sys as _sys
@@ -115,6 +170,8 @@ class Aec3Stream:
             )
             self._win_stream.start()
             self.active = True
+            if self._ref_cb is not None:
+                threading.Thread(target=self._win_loopback_loop, daemon=True, name="win-wasapi-ref").start()
             return
         self._procs = [_parec(self.mic_dev, "Delilah mic (AEC3)"), _parec(self.ref_dev, "Delilah speaker ref")]
         self.active = True

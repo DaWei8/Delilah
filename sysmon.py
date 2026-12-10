@@ -6,13 +6,14 @@ Provides:
   unusual CPU or memory activity (with hysteresis + per-app cooldowns).
 """
 import os
+import sys
 import threading
 import time
 from collections import defaultdict
 from pathlib import Path
 
-_CLK_TCK = os.sysconf("SC_CLK_TCK")
-_PAGE_SIZE = os.sysconf("SC_PAGE_SIZE")
+_CLK_TCK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+_PAGE_SIZE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
 _NCPU = os.cpu_count() or 1
 
 
@@ -24,7 +25,13 @@ def _read_text(path: Path) -> str:
 
 
 def _system_mem_kb() -> tuple[int, int]:
-    """Return (total_kb, available_kb) from /proc/meminfo."""
+    """Return (total_kb, available_kb) from /proc/meminfo (Linux) or GlobalMemoryStatusEx (Windows)."""
+    if sys.platform == "win32":
+        try:
+            import win_platform
+            return win_platform.mem_stats_kb()
+        except Exception:
+            return 0, 0
     total = avail = 0
     for line in _read_text(Path("/proc/meminfo")).splitlines():
         if line.startswith("MemTotal:"):
@@ -37,7 +44,20 @@ def _system_mem_kb() -> tuple[int, int]:
 
 
 def _total_cpu_jiffies() -> tuple[int, int]:
-    """Return (total_jiffies, idle_jiffies) from /proc/stat."""
+    """Return (total_jiffies, idle_jiffies) from /proc/stat (Linux) or GetSystemTimes (Windows)."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            class _FILETIME(ctypes.Structure):
+                _fields_ = [("dwLowDateTime", ctypes.c_ulong), ("dwHighDateTime", ctypes.c_ulong)]
+            idle, kernel, user = _FILETIME(), _FILETIME(), _FILETIME()
+            if ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+                def _u64(ft): return (ft.dwHighDateTime << 32) | ft.dwLowDateTime
+                i, k, u = _u64(idle), _u64(kernel), _u64(user)
+                return (k + u) // 10000, i // 10000
+        except Exception:
+            pass
+        return 1, 1
     first = _read_text(Path("/proc/stat")).splitlines()[0]
     parts = [int(x) for x in first.split()[1:9]]
     total = sum(parts)
@@ -47,6 +67,23 @@ def _total_cpu_jiffies() -> tuple[int, int]:
 
 def _read_proc_samples() -> dict[int, tuple[str, int, int]]:
     """Return {pid: (comm, cpu_jiffies, rss_kb)} for all readable /proc/<pid> entries."""
+    if sys.platform == "win32":
+        try:
+            import psutil
+            out_w: dict[int, tuple[str, int, int]] = {}
+            for p in psutil.process_iter(["pid", "name", "cpu_times", "memory_info"]):
+                try:
+                    info = p.info
+                    ct = info.get("cpu_times")
+                    mi = info.get("memory_info")
+                    j = int(((ct.user + ct.system) if ct else 0.0) * 100)
+                    rss_kb = int((mi.rss if mi else 0) // 1024)
+                    out_w[int(info["pid"])] = (str(info.get("name") or ""), j, rss_kb)
+                except Exception:
+                    pass
+            return out_w
+        except Exception:
+            return {}
     out: dict[int, tuple[str, int, int]] = {}
     for entry in os.scandir("/proc"):
         if not entry.name.isdigit():
