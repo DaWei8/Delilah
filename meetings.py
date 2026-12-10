@@ -554,6 +554,13 @@ class Recorder:
         import aec3
         rec = self
 
+        def _on_ref_frame(fr: bytes):
+            if rec.them is not None and not rec.paused:
+                quiet = _delilah_speaking(0.3)
+                rec.them.write(b"\0" * len(fr) if quiet else fr)
+                lv = 0.0 if quiet else rec._level(fr)
+                rec.lv_them = max(lv, rec.lv_them * 0.8)
+
         class _Stream(aec3.Aec3Stream):
             def _ref_loop(s):
                 f = s._procs[1].stdout
@@ -562,11 +569,7 @@ class Recorder:
                     if fr is None:
                         break
                     s._ref.append(fr)
-                    if rec.them is not None and not rec.paused:
-                        quiet = _delilah_speaking(0.3)
-                        rec.them.write(b"\0" * len(fr) if quiet else fr)
-                        lv = 0.0 if quiet else rec._level(fr)
-                        rec.lv_them = max(lv, rec.lv_them * 0.8)
+                    _on_ref_frame(fr)
                 s.active = False
 
         def _mic(blk, *_):
@@ -577,7 +580,10 @@ class Recorder:
             else:
                 self.lv_you = 0.0
 
-        self.stream = _Stream(_mic, blocksize=1600, noise_suppression=True)
+        self.stream = _Stream(
+            _mic, blocksize=1600, noise_suppression=True,
+            ref_callback=_on_ref_frame if self.them is not None else None,
+        )
         self.stream.start()
         threading.Thread(target=self._caption_loop, daemon=True, name="meeting-live").start()
 

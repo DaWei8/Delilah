@@ -1954,6 +1954,15 @@ class Overlay(QWidget):
         r = rect.adjusted(-m, -m, m, m)
         rects = _rounded_rect_strips(r.x(), r.y(), r.width(), r.height(), min(rad + m, r.height() / 2))
         rects += [(g.x(), g.y(), g.width(), g.height()) for g in kids]
+        import sys as _sys
+        if _sys.platform == "win32":
+            from PyQt6.QtGui import QRegion
+            reg = QRegion()
+            for rx, ry, rw, rh in rects:
+                if rw > 0 and rh > 0:
+                    reg = reg.united(QRegion(int(rx), int(ry), int(rw), int(rh)))
+            self.setMask(reg)
+            return
         _x11_set_input_shape(int(self.winId()), [tuple(int(round(v * dpr)) for v in t) for t in rects])
 
     def paintEvent(self, _):
