@@ -173,7 +173,7 @@ class Skills:
         if not w or (not w.has_time and not w.duration):
             raise NeedInfo("What time should I set the alarm for?", "time")
         if w.ambiguous:
-            hm = w.dt.strftime("%-I:%M").replace(":00", "")
+            hm = f"{w.dt.hour % 12 or 12}:{w.dt:%M}".replace(":00", "")
             raise NeedInfo(f"{hm} in the morning, or in the evening?", "time", "append")
         self.timers.add("alarm", w.dt, label or "Alarm", w.repeat)
         mins = (w.dt - dt.datetime.now()).total_seconds() / 60

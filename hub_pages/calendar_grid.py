@@ -243,7 +243,7 @@ class CalendarGrid(QWidget):
             if ev is not None:
                 tip = self._tip(ev)
             elif slot is not None:
-                tip = f"Add an event on {slot.strftime('%A %-d %B')}" + ("" if self._mode == "month" else f" at {_hm(slot)}")
+                tip = f"Add an event on {slot:%A} {slot.day} {slot:%B}" + ("" if self._mode == "month" else f" at {_hm(slot)}")
             else:
                 tip = ""
             QToolTip.showText(e.globalPos(), tip, self)
@@ -254,7 +254,7 @@ class CalendarGrid(QWidget):
     def _tip(e: dict) -> str:
         s = dt.datetime.fromtimestamp(e["start"])
         title = (e.get("title") or "Event").removeprefix("☐ ")
-        when = s.strftime("%A %-d %B")
+        when = f"{s:%A} {s.day} {s:%B}"
         if e.get("all_day"):
             when += " · all day"
         elif e.get("kind") in KIND_WORD or not e.get("end"):

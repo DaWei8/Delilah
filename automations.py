@@ -634,7 +634,7 @@ class Engine:
         ev = dict(ev or {})
         now = dt.datetime.now()
         ev.setdefault("time", __import__("when").clock(now))
-        ev.setdefault("date", now.strftime("%A %-d %B"))
+        ev.setdefault("date", f"{now:%A} {now.day} {now:%B}")
         ev.setdefault("name", a["name"])
         ev.setdefault("event", ev.get("text") or ev.get("title") or a["name"])
         last = self._fired.get(("cool", a["id"]), 0)

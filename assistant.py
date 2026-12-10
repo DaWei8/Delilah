@@ -392,20 +392,21 @@ class Commander:
 
     def _open_hub(self, page: str = ""):
         import socket as _sock
-        msg = (page or "raise").encode("utf-8")
-        for cand in (
-            os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "delilah-hub"),
-            "/tmp/delilah-hub",
-        ):
-            if os.path.exists(cand):
-                try:
-                    with _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM) as s:
-                        s.settimeout(0.25)
-                        s.connect(cand)
-                        s.sendall(msg)
-                        return
-                except OSError:
-                    pass
+        if hasattr(_sock, "AF_UNIX"):
+            msg = (page or "raise").encode("utf-8")
+            for cand in (
+                os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "delilah-hub"),
+                "/tmp/delilah-hub",
+            ):
+                if os.path.exists(cand):
+                    try:
+                        with _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM) as s:
+                            s.settimeout(0.25)
+                            s.connect(cand)
+                            s.sendall(msg)
+                            return
+                    except OSError:
+                        pass
         subprocess.Popen([sys.executable, str(config.BASE / "hub.py")] + ([f"--page={page}"] if page else []),
                          start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -658,7 +659,7 @@ class Commander:
         play_ui("dismiss")
         hour = int(time.strftime("%H"))
         if 4 <= hour < 12:  # morning brief after a wake-up alarm
-            parts = [f"Good morning! It's {time.strftime('%-I:%M')}."]
+            parts = [f"Good morning! It's {int(time.strftime('%I'))}:{time.strftime('%M')}."]
             try:
                 parts.append(context.weather_sentence(0))
                 sched = self.skills.get_schedule("today")

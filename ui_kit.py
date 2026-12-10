@@ -2310,10 +2310,10 @@ class CalendarGridWidget(QWidget):
                     pp.addRoundedRect(pill, 10, 10)
                     p.fillPath(pp, QColor(C["accent"]))
                     p.setPen(QColor(C["accent_ink"]))
-                    p.drawText(pill, Qt.AlignmentFlag.AlignCenter, d.strftime("%-d %b"))
+                    p.drawText(pill, Qt.AlignmentFlag.AlignCenter, f"{d.day} {d:%b}")
                 else:
                     p.setPen(QColor(C["mute"]))
-                    p.drawText(QRectF(cx, r.top() + 26, col_w, 20), Qt.AlignmentFlag.AlignCenter, d.strftime("%-d %b"))
+                    p.drawText(QRectF(cx, r.top() + 26, col_w, 20), Qt.AlignmentFlag.AlignCenter, f"{d.day} {d:%b}")
 
             # Header bottom divider
             p.setPen(QPen(QColor(C["line"]), 1.0))

@@ -55,6 +55,14 @@ def nice(name: str) -> str:
 # ------------------------------------------------------------------ live extras
 def swap() -> tuple[float, float]:
     """(total GB, used GB)."""
+    import sys as _sys
+    if _sys.platform in ("win32", "darwin"):
+        try:
+            import psutil
+            sm = psutil.swap_memory()
+            return sm.total / (1 << 30), sm.used / (1 << 30)
+        except Exception:
+            return 0.0, 0.0
     total = free = 0
     try:
         for line in Path("/proc/meminfo").read_text().splitlines():
@@ -68,6 +76,13 @@ def swap() -> tuple[float, float]:
 
 
 def uptime_days() -> float:
+    import sys as _sys
+    if _sys.platform in ("win32", "darwin"):
+        try:
+            import psutil
+            return max(0.0, (time.time() - psutil.boot_time()) / 86400.0)
+        except Exception:
+            return 0.0
     try:
         return float(Path("/proc/uptime").read_text().split()[0]) / 86400
     except Exception:
@@ -220,6 +235,29 @@ def _norm(s: str) -> str:
 def _proc_table() -> dict[int, dict]:
     """Every readable process: ppid, comm, its app name guess, memory and swap (kB), start time."""
     import os
+    import sys as _sys
+    if _sys.platform in ("win32", "darwin"):
+        out_p: dict[int, dict] = {}
+        try:
+            import psutil
+            for p in psutil.process_iter(["pid", "ppid", "name", "memory_info", "create_time"]):
+                try:
+                    inf = p.info
+                    nm = str(inf.get("name") or "")
+                    rss_kb = int((inf["memory_info"].rss if inf.get("memory_info") else 0) // 1024)
+                    out_p[int(inf["pid"])] = {
+                        "ppid": int(inf.get("ppid") or 0),
+                        "comm": nm,
+                        "name": re.sub(r"\.(?:exe|app)$", "", nm, flags=re.I),
+                        "kb": rss_kb,
+                        "swap": 0,
+                        "start": float(inf.get("create_time") or 0.0),
+                    }
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        return out_p
     btime = 0.0
     try:
         for ln in Path("/proc/stat").read_text().splitlines():

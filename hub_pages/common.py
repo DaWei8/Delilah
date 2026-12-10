@@ -32,10 +32,21 @@ STATUS_COL = {"pending": C["dim"], "ringing": C["alarm"], "done": C["good"], "di
 
 # ---------------------------------------------------------------------- helpers
 def assistant_running() -> bool:
-    """True if the assistant holds its single-instance lock (works however it was started)."""
+    """True if the assistant holds its single-instance lock (works on Linux, Windows, and macOS)."""
+    if sys.platform == "win32":
+        lock = paths.cache("voice-assistant.lock")
+        try:
+            pid = int(lock.read_text().split()[0])
+            import psutil
+            return psutil.pid_exists(pid)
+        except Exception:
+            return paths.cache("delilah-cmd.tcp.json").is_file()
     lock = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "voice-assistant.lock"
     try:
         pid = int(lock.read_text().split()[0])
+        if sys.platform == "darwin":
+            os.kill(pid, 0)
+            return True
         return "assistant.py" in Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="ignore")
     except Exception:
         return False
@@ -55,7 +66,7 @@ def day_name(d: dt.date) -> str:
         return "Yesterday"
     if 0 < (d - today).days < 7:
         return d.strftime("%A")
-    return d.strftime("%a %-d %b")
+    return f"{d:%a} {d.day} {d:%b}"
 
 
 def fmt_ts(ts: float, with_day=True) -> str:

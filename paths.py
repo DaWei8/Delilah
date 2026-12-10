@@ -33,7 +33,7 @@ def _mk(p: Path) -> Path:
     if key not in _made:
         try:
             p.mkdir(parents=True, exist_ok=True)
-            if os.name == "posix":
+            if sys.platform != "win32" and os.name == "posix":
                 p.chmod(0o700)                 # personal data: no one else on the computer reads it
         except OSError:
             pass
@@ -58,7 +58,7 @@ def data_dir() -> Path:
     home = Path.home()
     if sys.platform == "darwin":
         return _mk(home / "Library" / "Application Support" / "Delilah")
-    if os.name == "nt":
+    if sys.platform == "win32":
         return _mk(_env_dir("APPDATA", home / "AppData" / "Roaming") / "Delilah")
     return _mk(_env_dir("XDG_DATA_HOME", home / ".local" / "share") / "delilah")
 
@@ -67,7 +67,7 @@ def config_dir() -> Path:
     root = _home_override()
     if root:
         return _mk(root / "config")
-    if sys.platform == "darwin" or os.name == "nt":
+    if sys.platform in ("darwin", "win32"):
         return data_dir()
     return _mk(_env_dir("XDG_CONFIG_HOME", Path.home() / ".config") / "delilah")
 
@@ -79,7 +79,7 @@ def cache_dir() -> Path:
     home = Path.home()
     if sys.platform == "darwin":
         return _mk(home / "Library" / "Caches" / "Delilah")
-    if os.name == "nt":
+    if sys.platform == "win32":
         return _mk(_env_dir("LOCALAPPDATA", home / "AppData" / "Local") / "Delilah" / "Cache")
     return _mk(_env_dir("XDG_CACHE_HOME", home / ".cache") / "delilah")
 

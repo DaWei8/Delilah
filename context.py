@@ -207,7 +207,7 @@ def fast_snapshot() -> dict:
     """Zero-subprocess (<0.08 ms) snapshot for history logging & non-deictic commands."""
     now = dt.datetime.now()
     from when import clock
-    snap = {"now": now.strftime("%A %-d %B %Y, ") + clock(now)}
+    snap = {"now": f"{now:%A} {now.day} {now:%B %Y}, " + clock(now)}
     if "window" in config.CONTEXT_SOURCES:
         w = focused_window(fast_only=True)
         if w:
@@ -226,7 +226,7 @@ def fast_snapshot() -> dict:
 def snapshot(include_text: bool = True, include_weather: bool = True) -> dict:
     now = dt.datetime.now()
     from when import clock
-    snap = {"now": now.strftime("%A %-d %B %Y, ") + clock(now)}
+    snap = {"now": f"{now:%A} {now.day} {now:%B %Y}, " + clock(now)}
     if "window" in config.CONTEXT_SOURCES:
         w = focused_window()
         if w:

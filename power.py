@@ -92,9 +92,39 @@ def status() -> dict:
     when discharging, to full when charging; None when unknown), now_wh, full_wh, design_wh,
     health (full / design, %), cycles (None when the battery doesn't report them), limit_start,
     limit_end (charge limits, None when unsupported), profile, vendor, model, technology."""
-    b = _battery_dir()
+    import sys as _sys
+    b = None if _sys.platform in ("win32", "darwin") else _battery_dir()
     if b is None:
-        return {}
+        try:
+            import psutil
+            sb = psutil.sensors_battery()
+        except Exception:
+            sb = None
+        if sb is None:
+            return {}
+        pct = max(0, min(100, int(round(sb.percent))))
+        plugged = bool(sb.power_plugged)
+        state = ("full" if pct >= 99 else "charging") if plugged else "discharging"
+        mins = (int(sb.secsleft) // 60) if (sb.secsleft and sb.secsleft > 0) else None
+        return {
+            "has_battery": True,
+            "percent": pct,
+            "state": state,
+            "plugged": plugged,
+            "watts": None,
+            "minutes": mins,
+            "now_wh": None,
+            "full_wh": None,
+            "design_wh": None,
+            "health": None,
+            "cycles": None,
+            "limit_start": None,
+            "limit_end": None,
+            "profile": "balanced",
+            "vendor": "",
+            "model": "",
+            "technology": "",
+        }
     st = _read(b / "status").lower()
     state = {"not charging": "idle", "unknown": "idle"}.get(st, st or "idle")
     # some batteries report energy (µWh), some charge (µAh): turn charge into energy with the design voltage

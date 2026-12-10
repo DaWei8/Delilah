@@ -35,6 +35,8 @@ def _sock_path() -> str:
 
 
 def _ipc_call(payload: dict, timeout_ms: int = 8500) -> dict | None:
+    if not hasattr(socket, "AF_UNIX"):
+        return None
     path = _sock_path()
     if not os.path.exists(path):
         return None
@@ -64,6 +66,8 @@ def _ipc_call(payload: dict, timeout_ms: int = 8500) -> dict | None:
 
 
 def _probe_hub(timeout: float = 0.25) -> bool:
+    if not hasattr(socket, "AF_UNIX"):
+        return False
     path = _sock_path()
     if not os.path.exists(path):
         return False
@@ -161,6 +165,8 @@ def eval_in_browser(js: str, timeout_ms: int = 5000) -> dict:
 # ------------------------------------------------------------------ Hub UI Command Bus
 def _ipc_fire_and_forget(payload: dict) -> bool:
     """Send a UI update to an already-running Hub without blocking or spawning it."""
+    if not hasattr(socket, "AF_UNIX"):
+        return False
     path = _sock_path()
     if not os.path.exists(path):
         return False

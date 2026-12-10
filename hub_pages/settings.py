@@ -557,7 +557,7 @@ class SettingsPage(Page):
             ch_txt = "latest bug-fix commits" if updater.update_channel() == "latest" else "tagged stable releases"
             self.upd_sum.setText(
                 (f"Connected to {src_lbl} ({ch_txt}). ")
-                + (f"Last checked {time.strftime('%-d %B at %H:%M', time.localtime(when))}. " if when
+                + (f"Last checked {time.localtime(when).tm_mday} {time.strftime('%B at %H:%M', time.localtime(when))}. " if when
                    else "Not checked yet. ")
                 + ("Auto-checks daily without installing automatically." if config.AUTO_UPDATE_CHECK else "Auto-check is off.")
                 + (f" Rollback backup ({ui.esc(back['from'])}) available." if back else "")
