@@ -1,0 +1,92 @@
+# =============================================================================
+# Delilah Privacy-First .gitignore
+# Never track personal databases, configs, credentials, voice clones, or caches
+# =============================================================================
+
+# 1. Personal databases, histories, & user state
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+data/
+user_data/
+config/
+cache/
+.delilah/
+delilah_home/
+webprofile/
+contacts_kb/
+meetings/
+memos/
+snaps/
+clips/
+tts_cache/
+
+# 2. Secrets, API keys, sign-ins, & personal profile configs
+.env
+.env.*
+*.env
+!*example.env
+config.toml
+phone_key
+profile.md
+personality.md
+calendar.json
+connected_apps.json
+ignored_senders.json
+routines.json
+avatar_pos.json
+avatar_mode.txt
+cache.json
+*secret*
+*token*
+*credential*
+*cookie*
+*Cookies*
+*session*
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+
+# 3. Raw personal/cloned voice source recordings & screenshots
+sounds/voices/custom_*.wav
+sounds/voices/*_source_*.wav
+sounds/voices/personal_*
+*.log
+logs/
+
+# 4. Python, Rust, Node, & Virtual Environments (target/ leaks local /home/<user> paths)
+.venv/
+venv/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+rust_indexer/target/
+node_modules/
+build/
+dist/
+*.egg-info/
+
+# 5. Large local AI model weights & vendor sidecars
+models/
+vendor/
+*.gguf
+*.bin
+*.pt
+*.pth
+
+# 6. Editor & OS scratch files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*~
+*.swp
+*.bak
+*.tmp

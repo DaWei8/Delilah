@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Delilah Hub
+Comment=History, alarms, calendar, memory and logs for the Delilah voice assistant
+Exec=@DELILAH_DIR@/.venv/bin/python @DELILAH_DIR@/hub.py
+Icon=@DELILAH_DIR@/assets/delilah.png
+Terminal=false
+Categories=Utility;
+StartupWMClass=delilah-hub

@@ -1,0 +1,7 @@
+{
+  "uuid": "delilah-context@delilah.local",
+  "name": "Delilah Context",
+  "description": "Lets the Delilah voice assistant see the title and app of the focused window, clear notifications, and bring a playing app's window forward.",
+  "shell-version": ["45", "46", "47", "48"],
+  "version": 2
+}

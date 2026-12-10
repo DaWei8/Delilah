@@ -1,0 +1,184 @@
+"""WebRTC AEC3 echo cancelling for Delilah's mic (the canceller Chrome / Google Meet use).
+
+Reads the raw microphone and what the speakers are playing (the sink's monitor), removes the
+speaker sound from the mic with AEC3 + noise suppression, and delivers clean 16 kHz mono int16
+blocks through the same callback signature as a sounddevice RawInputStream, so the Listener
+can use it as a drop-in stream.
+
+Cost: two `parec` readers and ~1.5% of one CPU core. Measured on this laptop with a YouTube
+video playing: ~25 dB of the video removed (PipeWire's older built-in canceller: ~4-12 dB),
+while the user's voice is kept within ~2 dB.
+"""
+from __future__ import annotations
+
+import collections
+import subprocess
+import threading
+import time
+
+SR = 16000
+FRAME = SR // 100          # AEC3 works on 10 ms frames
+FRAME_BYTES = FRAME * 2
+
+
+def available() -> bool:
+    try:
+        from livekit import rtc  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def _short(kind: str) -> list[str]:
+    try:
+        out = subprocess.check_output(["pactl", "list", "short", kind], text=True, timeout=3,
+                                      stderr=subprocess.DEVNULL)
+        return [ln.split("\t")[1] for ln in out.splitlines() if "\t" in ln]
+    except Exception:
+        return []
+
+
+def _default(kind: str) -> str:
+    try:
+        return subprocess.check_output(["pactl", f"get-default-{kind}"], text=True, timeout=3,
+                                       stderr=subprocess.DEVNULL).strip()
+    except Exception:
+        return ""
+
+
+def pick_devices() -> tuple[str, str]:
+    """(raw mic source, speaker monitor). Skips virtual/processed devices: the canceller needs
+    the mic exactly as the hardware hears it and the sound exactly as the speakers play it."""
+    virtual = ("easyeffects", "delilah", "echo", "noise", "rnnoise", "filter")
+    src = _default("source")
+    sources = [s for s in _short("sources") if not s.endswith(".monitor")]
+    if not src or any(v in src.lower() for v in virtual) or src.endswith(".monitor"):
+        src = next((s for s in sources if s.startswith("alsa_input") or s.startswith("bluez_input")),
+                   sources[0] if sources else "")
+    sink = _default("sink")
+    sinks = _short("sinks")
+    if not sink or any(v in sink.lower() for v in virtual):
+        sink = next((s for s in sinks if s.startswith(("alsa_output", "bluez_output"))),
+                    sinks[0] if sinks else "")
+    return src, (sink + ".monitor") if sink else ""
+
+
+def _parec(dev: str, name: str) -> subprocess.Popen:
+    return subprocess.Popen(
+        ["parec", "-d", dev, "--rate", str(SR), "--channels", "1", "--format", "s16le",
+         "--raw", "--latency-msec", "40", "--client-name", name, "--stream-name", name],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+
+
+class Aec3Stream:
+    """Drop-in for sounddevice.RawInputStream(callback=cb, blocksize=block, dtype=int16, mono)."""
+
+    def __init__(self, callback, blocksize: int = 512, noise_suppression: bool = True):
+        from livekit import rtc
+        self._rtc = rtc
+        self._cb = callback
+        self._block_bytes = blocksize * 2
+        self._apm = rtc.AudioProcessingModule(echo_cancellation=True, noise_suppression=noise_suppression,
+                                              high_pass_filter=True, auto_gain_control=False)
+        self.mic_dev, self.ref_dev = pick_devices()
+        if not self.mic_dev or not self.ref_dev:
+            raise RuntimeError("no microphone or speaker found")
+        self._ref = collections.deque(maxlen=50)   # up to 500 ms of speaker frames
+        self._lock = threading.Lock()
+        self._procs: list[subprocess.Popen] = []
+        self._stop = threading.Event()
+        self.active = False
+        self.cpu = 0.0          # share of one core spent in AEC3, smoothed
+
+    # -- sounddevice-like API
+    def start(self):
+        self._procs = [_parec(self.mic_dev, "Delilah mic (AEC3)"), _parec(self.ref_dev, "Delilah speaker ref")]
+        self.active = True
+        threading.Thread(target=self._ref_loop, daemon=True, name="aec3-ref").start()
+        threading.Thread(target=self._mic_loop, daemon=True, name="aec3-mic").start()
+
+    def stop(self):
+        self._stop.set()
+        self.active = False
+        for p in self._procs:
+            try:
+                p.terminate()
+            except Exception:
+                pass
+
+    def close(self):
+        for p in self._procs:
+            try:
+                p.wait(timeout=1)
+            except Exception:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+        self._procs = []
+
+    # -- workers
+    @staticmethod
+    def _read_exact(f, n: int) -> bytes | None:
+        buf = b""
+        while len(buf) < n:
+            chunk = f.read(n - len(buf))
+            if not chunk:
+                return None
+            buf += chunk
+        return buf
+
+    def _ref_loop(self):
+        import array
+        f = self._procs[1].stdout
+        chunk_bytes = FRAME_BYTES * 4  # 40 ms batched read (cuts Python wakeups 4x)
+        while not self._stop.is_set():
+            raw = self._read_exact(f, chunk_bytes)
+            if raw is None:
+                break
+            samples = array.array("h")
+            samples.frombytes(raw)
+            loud = any(s > 16 or s < -16 for s in samples)
+            if loud:
+                self._ref_hot_until = time.monotonic() + 1.5
+            for off in range(0, chunk_bytes, FRAME_BYTES):
+                self._ref.append(raw[off:off + FRAME_BYTES])
+        self.active = False
+
+    def _mic_loop(self):
+        rtc, f = self._rtc, self._procs[0].stdout
+        self._ref_hot_until = 0.0
+        out = bytearray()
+        t_win, cpu_win = time.time(), 0.0
+        chunk_bytes = FRAME_BYTES * 4  # 40 ms batched read
+        while not self._stop.is_set():
+            raw = self._read_exact(f, chunk_bytes)
+            if raw is None:
+                break
+            if time.monotonic() > self._ref_hot_until:
+                # Speakers are completely silent: zero echo exists -> bypass WebRTC AEC3 DSP (0% DSP CPU)
+                self._ref.clear()
+                out += raw
+            else:
+                t0 = time.process_time()
+                for off in range(0, chunk_bytes, FRAME_BYTES):
+                    fr = raw[off:off + FRAME_BYTES]
+                    if self._ref:
+                        self._apm.process_reverse_stream(rtc.AudioFrame(self._ref.popleft(), SR, 1, FRAME))
+                    mf = rtc.AudioFrame(fr, SR, 1, FRAME)
+                    self._apm.process_stream(mf)
+                    out += bytes(mf.data)
+                while self._ref:
+                    self._apm.process_reverse_stream(rtc.AudioFrame(self._ref.popleft(), SR, 1, FRAME))
+                cpu_win += time.process_time() - t0
+            while len(out) >= self._block_bytes:
+                blk = bytes(out[:self._block_bytes])
+                del out[:self._block_bytes]
+                try:
+                    self._cb(blk, self._block_bytes // 2, None, None)
+                except Exception:
+                    pass
+            if time.time() - t_win >= 10:
+                self.cpu = cpu_win / (time.time() - t_win)
+                t_win, cpu_win = time.time(), 0.0
+        self.active = False

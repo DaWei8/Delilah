@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "Delilah Tabs",
+  "version": "1.0",
+  "description": "Lets the Delilah voice assistant switch to the tab that is playing media when you click it in her overlay. Only sees tab titles; reads no page content.",
+  "permissions": ["tabs", "nativeMessaging", "alarms"],
+  "background": {"service_worker": "background.js"},
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsUKUb0ZHYU71Hij7ambqXUPDrrjb366YQPLGPZYtjc7ttAkkd8p2nrrM4f9vZRdiD1qTpwLtU8pR06DxVosi7KVYQY/ffJUyjBAfsdfX1u5PQ9tGy9SSg9p+qAIyFXUcDxIQ0AQ5mj8HboC4XRs07Uiw+nUB6a2Y8v31ImcIh0Ew5FK+kawHHxPW24GiJ+LLlQdMM0uZ6C00vUnZMD5n0axF7zFzb5Hyiy68C+jTZufplJAPfhHdqJVREt3SUVtei4VbsZSLldWuvytLepXkv+7KvEkEEejFSmhRFFQbKIGeMX6yVvr07Zsvu93gXXB8QfOGQnwuOoDgmooRn8BoQQIDAQAB"
+}

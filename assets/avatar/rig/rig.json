@@ -1,0 +1,53 @@
+{
+  "canvas": 256,
+  "mouth": {
+    "cx": 127.0,
+    "cy": 173.0,
+    "rx": 29.5,
+    "ry": 15.5,
+    "box": [
+      88,
+      152,
+      77,
+      41
+    ]
+  },
+  "eyes": [
+    {
+      "cx": 93.97087378640776,
+      "cy": 115.05825242718447,
+      "rx": 18.25,
+      "ry": 9.75
+    },
+    {
+      "cx": 165.4862385321101,
+      "cy": 113.73394495412845,
+      "rx": 17.299999999999997,
+      "ry": 11.25
+    }
+  ],
+  "base_viseme": 22,
+  "expressions": [
+    "happy",
+    "sad",
+    "fearful",
+    "angry",
+    "surprised",
+    "disgusted",
+    "happily_surprised",
+    "happily_disgusted",
+    "sadly_fearful",
+    "sadly_angry",
+    "sadly_surprised",
+    "sadly_disgusted",
+    "fearfully_angry",
+    "fearfully_surprised",
+    "fearfully_disgusted",
+    "angrily_surprised",
+    "angrily_disgusted",
+    "disgustedly_surprised",
+    "appalled",
+    "hatred",
+    "awed"
+  ]
+}
