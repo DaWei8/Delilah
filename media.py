@@ -4,12 +4,15 @@ import re
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import time
 import urllib.parse
 import urllib.request
 
 
 def _list_players() -> list[str]:
+    if sys.platform == "win32":
+        return []
     try:
         out = subprocess.check_output(
             ["gdbus", "call", "--session",
@@ -81,6 +84,19 @@ def resume(players: list[str]) -> int:
 
 def control(cmd: str) -> tuple[bool, str]:
     """cmd in {'play_pause', 'pause', 'play', 'next', 'previous', 'now_playing'}."""
+    if sys.platform == "win32":
+        import win_platform
+        msgs = {
+            "play_pause": "Toggled playback.",
+            "pause": "Paused media.",
+            "play": "Resumed media.",
+            "next": "Skipped to next track.",
+            "previous": "Back to previous track.",
+        }
+        if cmd in msgs:
+            ok = win_platform.media_control(cmd)
+            return ok, msgs[cmd] if ok else "Media key failed."
+        return False, "Now-playing metadata requires a media session."
     p = _pick_player()
     if not p:
         return False, "No active media player found."

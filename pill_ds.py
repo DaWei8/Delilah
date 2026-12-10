@@ -510,7 +510,6 @@ PILL_WIDGETS: list[tuple[str, str, str]] = [
     ("timer", "Timer", "Live countdown timer on the pill"),
     ("memo", "Voice Memo", "Quick voice memo recorder"),
     ("meeting", "Meeting Notes", "Live meeting recording & caption status"),
-    ("drafts", "Drafts", "Pending message reply drafts"),
 ]
 
 PILL_WIDGET_KEYS = frozenset(k for k, _, _ in PILL_WIDGETS)

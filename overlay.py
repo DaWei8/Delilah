@@ -643,28 +643,8 @@ class Overlay(QWidget):
         self.update()
 
     def offer_draft(self, info: dict):
-        """Queue an auto-drafted urgent reply in 'Needs attention' and display its action buttons."""
-        draft_txt = " ".join((info.get("draft") or "").split())
-        if not draft_txt:
-            return
-        self._draft_seq += 1
-        item = dict(info)
-        item["id"] = self._draft_seq
-        item["ts"] = time.time()
-        rk = (item.get("recipient") or "").strip().lower()
-        ck = (item.get("channel") or "").strip().lower()
-        self._draft_queue = [
-            d for d in self._draft_queue
-            if not ((d.get("recipient") or "").strip().lower() == rk and (d.get("channel") or "").strip().lower() == ck)
-        ]
-        self._draft_queue.append(item)
-        max_keep = 3 if item.get("auto_cached") else 8
-        if len(self._draft_queue) > max_keep:
-            self._draft_queue = self._draft_queue[-max_keep:]
-        # Auto-open queue drawer if 2+ messages need attention so user sees the queue immediately
-        if len(self._draft_queue) > 1:
-            self._show_drawer = True
-        self._select_draft(item, expand=True)
+        """Draft-reply overlay removed."""
+        return
 
     def offer_clipboard(self, text_copied: str):
         """Show a non-intrusive opt-in pill when text is copied (never auto-runs LLM)."""
@@ -1098,8 +1078,6 @@ class Overlay(QWidget):
                 views.append(("meeting", "Notes"))
         if self._news_info and self._news_info.get("cards"):
             views.append(("news", "News"))
-        if self._draft_queue:
-            views.append(("drafts", f"Drafts ({len(self._draft_queue)})"))
         if self._recent_tasks:
             views.append(("tasks", f"Tasks ({len(self._running_tasks) or len(self._recent_tasks)})"))
         if hidden:
@@ -2342,14 +2320,14 @@ class Overlay(QWidget):
                 fm_c = QFontMetrics(self._meta_font)
                 cx = rect.left() + 90
                 n_btns = [("open_link", "Open Link", "open")] if self._notif_offer.get("url") else []
-                n_btns += [("read", "Read", "speak"), ("reply", "Reply", "reply"), ("mute_1h", "Mute 1h", "bell_off"), ("dismiss", "", "close")]
+                n_btns += [("read", "Read", "speak"), ("mute_1h", "Mute 1h", "bell_off"), ("dismiss", "", "close")]
                 for key, lbl, iname in n_btns:
                     bw = (fm_c.horizontalAdvance(lbl) + 28) if lbl else 24
                     br = QRectF(cx, y_cursor, bw, 24)
                     cp = QPainterPath()
                     cp.addRoundedRect(br, 11, 11)
                     hov = (self._hover_chip == f"notif:{key}")
-                    hi = key in ("open_link", "read", "reply")
+                    hi = key in ("open_link", "read")
                     bg = QColor(56, 189, 248, 85 if hov else 45) if hi else QColor(255, 255, 255, 44 if hov else 22)
                     p.fillPath(cp, bg)
                     p.setPen(QPen(QColor(125, 211, 252, 130) if hi else QColor(255, 255, 255, 50), 1.0))
@@ -3019,7 +2997,7 @@ class Overlay(QWidget):
         # actions
         by = rect.top() + self._notice_body_h() - ds.PAD_Y - 32
         x = tx
-        acts = [("reply", "Reply", "reply", "accent"), ("read", "Read aloud", "speak", "soft")]
+        acts = [("read", "Read aloud", "speak", "accent")]
         if d.get("kind") == "money":              # a bank alert: nothing to reply to
             acts = [("money", "Open Money", "wallet", "accent"), ("read", "Read aloud", "speak", "soft")]
         if d.get("url"):
@@ -4600,7 +4578,7 @@ class Overlay(QWidget):
             "sound": ("Soundscape", "Playing" if self._sound_info.get("playing") else "Off"),
             "vitals": ("System", f"{int(round((self._vitals_info or {}).get('cpu', 0)))}% CPU"),
             "media": ("Now Playing", None), "timer": ("Timer", None), "inbox": ("Inbox", None),
-            "tasks": ("Tasks", None), "drafts": ("Drafts", None), "news": ("News", None),
+            "tasks": ("Tasks", None), "news": ("News", None),
             "meeting": ("Meeting", None), "memo": ("Voice Memo", None), "builder": ("Builder", None),
         }
         out, seen = [], set()

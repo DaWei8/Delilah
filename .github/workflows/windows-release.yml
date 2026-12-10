@@ -1,0 +1,48 @@
+name: Windows CI & Portable Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  windows-build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Compile and smoke-test Windows adapter layer
+        shell: pwsh
+        run: |
+          python -m py_compile win_platform.py paths.py config.py store.py mem_governor.py context.py apps.py media.py aec3.py meetings.py tts_worker.py assistant.py hub.py updater.py
+          python -c "import win_platform, paths; print('IS_WIN:', win_platform.IS_WIN, 'MEM_MB:', win_platform.mem_available_mb(), 'DATA:', paths.data_dir())"
+
+      - name: Package portable Windows bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/Delilah-Windows | Out-Null
+          Get-ChildItem -Force | Where-Object { $_.Name -notin @(".git", "dist", ".venv", "models", "__pycache__") } | Copy-Item -Destination dist/Delilah-Windows -Recurse -Force
+          Compress-Archive -Path dist/Delilah-Windows\* -DestinationPath dist/Delilah-Windows-x64.zip -Force
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Delilah-Windows-x64
+          path: |
+            dist/Delilah-Windows-x64.zip
+            install.ps1
+
+      - name: Publish to GitHub Release (on version tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/Delilah-Windows-x64.zip
+            install.ps1

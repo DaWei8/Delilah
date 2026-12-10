@@ -89,6 +89,16 @@ def _dirs_signature() -> list:
 
 
 def load_apps():
+    if os.name == "nt":
+        import win_platform
+        out = []
+        for row in win_platform.list_windows_apps():
+            out.append(App(
+                id=row["desktop"], name=row["name"], generic=row.get("generic", ""),
+                keywords=row.get("keywords", []), exec_bin=row.get("exec", ""),
+                wm_class=row.get("wm_class", ""), web=False,
+            ))
+        return out
     cache_path = paths.cache("app_index_v2.json")
     sig = _dirs_signature()
     if cache_path.exists():
@@ -206,6 +216,12 @@ def _raise_window(pid: int = 0, wm_class: str = "", hint: str = "") -> bool:
 
 def focus_running_app(app: App) -> bool:
     """If `app` already has an open window, bring it to the front and return True."""
+    if os.name == "nt":
+        import win_platform
+        for q in (app.name, app.wm_class, Path(app.exec_bin).stem if app.exec_bin else ""):
+            if q and win_platform.focus_window_by_name(q):
+                return True
+        return False
     if app.web:
         # A web app shares the browser's process, so "the browser is running" says nothing about it.
         # Only its own window counts; otherwise the caller launches it.
@@ -290,6 +306,11 @@ def focus_running_app(app: App) -> bool:
 
 def launch(app: App, force_new: bool = False):
     if not force_new and focus_running_app(app):
+        return
+    if os.name == "nt":
+        import win_platform
+        if app.exec_bin:
+            win_platform.open_target(app.exec_bin)
         return
     subprocess.Popen(["gtk-launch", app.id], start_new_session=True,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

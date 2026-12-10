@@ -25,23 +25,28 @@ if __name__ == "__main__" and "--text" in sys.argv and "--standalone" not in sys
         _ti = sys.argv.index("--text")
         if _ti + 1 < len(sys.argv):
             import json as _j, socket as _sock
-            _sp = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "delilah-cmd.sock")
-            if os.path.exists(_sp):
-                with _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM) as _s:
-                    _s.settimeout(55.0)
-                    _s.connect(_sp)
-                    _s.sendall((_j.dumps({"cmd": sys.argv[_ti + 1], "speak": False}) + "\n").encode("utf-8"))
-                    _buf = b""
-                    while True:
-                        _ch = _s.recv(4096)
-                        if not _ch:
-                            break
-                        _buf += _ch
-                _res = _j.loads(_buf.decode("utf-8", errors="ignore").strip() or "{}")
-                if _res.get("ok"):
-                    for _st, _tx in (_res.get("events") or [("done", _res.get("reply", ""))]):
-                        print(f"[{_st}] {_tx}", flush=True)
-                    sys.exit(0)
+            _res = None
+            if sys.platform == "win32":
+                import win_platform as _wp
+                _res = _wp.send_cmd_bus_tcp({"cmd": sys.argv[_ti + 1], "speak": False}, timeout=55.0)
+            else:
+                _sp = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "delilah-cmd.sock")
+                if os.path.exists(_sp):
+                    with _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM) as _s:
+                        _s.settimeout(55.0)
+                        _s.connect(_sp)
+                        _s.sendall((_j.dumps({"cmd": sys.argv[_ti + 1], "speak": False}) + "\n").encode("utf-8"))
+                        _buf = b""
+                        while True:
+                            _ch = _s.recv(4096)
+                            if not _ch:
+                                break
+                            _buf += _ch
+                    _res = _j.loads(_buf.decode("utf-8", errors="ignore").strip() or "{}")
+            if isinstance(_res, dict) and _res.get("ok"):
+                for _st, _tx in (_res.get("events") or [("done", _res.get("reply", ""))]):
+                    print(f"[{_st}] {_tx}", flush=True)
+                sys.exit(0)
     except SystemExit:
         raise
     except Exception:
@@ -51,7 +56,6 @@ import paths
 
 import argparse
 from collections import deque
-import fcntl
 import json
 import queue
 import re
@@ -271,7 +275,7 @@ class Commander:
         self.notif_coord = NotificationCoordinator(
             speak_fn=_notif_speak,
             draft_fn=_notif_draft,
-            offer_draft_fn=_notif_offer,
+            offer_draft_fn=None,
             offer_notif_fn=lambda info: self.notif_offer_cb(info) if self.notif_offer_cb else None,
             identify_cb=lambda info: self.identify_contact_cb(info) if self.identify_contact_cb else None,
             llm_judge=(
@@ -2704,12 +2708,17 @@ class Listener(threading.Thread):
 # GUI
 # --------------------------------------------------------------------------
 def main_gui():
-    lock = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "voice-assistant.lock"), "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    import win_platform
+    lock_path = (
+        paths.cache("voice-assistant.lock")
+        if sys.platform == "win32"
+        else paths.Path(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "voice-assistant.lock"))
+    )
+    lock = win_platform.acquire_instance_lock(lock_path)
+    if lock is None:
         print("Already running.")
         sys.exit(0)
+    lock.seek(0)
     lock.truncate(0)
     lock.write(f"{os.getpid()}\n")
     lock.flush()
@@ -2872,8 +2881,7 @@ def main_gui():
     commander.ask_cb = listener.ask
 
     def _offer_draft(info: dict):
-        commander._pending_draft = info
-        bus.draft_sig.emit(info)
+        return
 
     commander.draft_offer_cb = _offer_draft
     commander.skills.draft_offer_cb = _offer_draft
@@ -3390,21 +3398,6 @@ def main_gui():
             msg = f"Message from {who}: {body}" if body else f"Notification from {who}."
             bus.sig.emit("speaking", msg)
             queue_speak(msg, priority=2)
-        elif act == "reply":
-            who = (info.get("sender") or info.get("app") or "sender").strip()
-            body = (info.get("body") or info.get("summary") or "").strip()
-            def _do_reply_draft(_upd=None, _cancel=None):
-                res = commander.skills.draft_writing(kind="reply", topic=body, recipient=who, auto_copy=False, speak=False)
-                if res.state != "error" and res.text.strip():
-                    _offer_draft({
-                        "recipient": who,
-                        "channel": info.get("platform") or "whatsapp",
-                        "subject": f"Re: {who}",
-                        "topic": body,
-                        "kind": "reply",
-                        "draft": res.text.replace("\n\n(Copied to clipboard.)", "").strip(),
-                    })
-            task_mgr.submit(f"Draft reply: {who}", _do_reply_draft, priority=PRIORITY_GENERATIVE)
 
     ov.notif_quick_action.connect(_on_notif_quick)
 
@@ -3937,6 +3930,39 @@ def main_gui():
 
     # Local 0.5ms Unix domain command bus (powers instant `--text` CLI & Hub quick-commands without cold imports)
     def _cmd_socket_server():
+        def _dispatch_req(req: dict) -> dict:
+            cmd_txt = strip_wake(str(req.get("cmd") or "").strip())
+            do_speak = bool(req.get("speak", False))
+            events: list[tuple[str, str]] = []
+            final_reply = {"text": ""}
+
+            def _ipc_emit(st: str, tx: str):
+                events.append((st, tx))
+                if tx and st in ("done", "error", "speaking", "alarm"):
+                    final_reply["text"] = tx
+                bus.sig.emit(st, tx)
+
+            if cmd_txt:
+                import voice as _vm
+                if not do_speak:
+                    _vm.set_silent(True)
+                try:
+                    commander._tl.cancel_ev = threading.Event()
+                    commander._run_and_log(cmd_txt, _ipc_emit)
+                finally:
+                    if not do_speak:
+                        _vm.set_silent(False)
+            return {
+                "ok": True,
+                "reply": final_reply["text"] or commander.last_reply or "Done.",
+                "events": events,
+            }
+
+        if sys.platform == "win32":
+            import win_platform
+            win_platform.start_cmd_bus_tcp(_dispatch_req)
+            return
+
         import socket as _sock
         sock_path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "delilah-cmd.sock")
         try:
@@ -3963,32 +3989,7 @@ def main_gui():
                         break
                     raw += ch
                 req = json.loads(raw.decode("utf-8", errors="ignore").strip() or "{}")
-                cmd_txt = strip_wake(str(req.get("cmd") or "").strip())
-                do_speak = bool(req.get("speak", False))
-                events: list[tuple[str, str]] = []
-                final_reply = {"text": ""}
-
-                def _ipc_emit(st: str, tx: str):
-                    events.append((st, tx))
-                    if tx and st in ("done", "error", "speaking", "alarm"):
-                        final_reply["text"] = tx
-                    bus.sig.emit(st, tx)
-
-                if cmd_txt:
-                    import voice as _vm
-                    if not do_speak:
-                        _vm.set_silent(True)
-                    try:
-                        commander._tl.cancel_ev = threading.Event()
-                        commander._run_and_log(cmd_txt, _ipc_emit)
-                    finally:
-                        if not do_speak:
-                            _vm.set_silent(False)
-                conn.sendall(json.dumps({
-                    "ok": True,
-                    "reply": final_reply["text"] or commander.last_reply or "Done.",
-                    "events": events,
-                }).encode("utf-8"))
+                conn.sendall(json.dumps(_dispatch_req(req)).encode("utf-8"))
             except Exception as e:
                 try:
                     conn.sendall(json.dumps({"ok": False, "error": str(e)}).encode("utf-8"))
