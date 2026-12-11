@@ -465,6 +465,12 @@ def run_os_fullstack_test(target_os: str, native: bool = False) -> dict:
 
 
 def main():
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     ap = argparse.ArgumentParser()
     ap.add_argument("--worker-os", choices=["linux", "win32", "darwin"], default="")
     ap.add_argument("--native", action="store_true", help="Run native check on current host OS only")

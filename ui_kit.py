@@ -63,11 +63,11 @@ THEMES: dict[str, dict[str, str]] = {
         "text": "#15161b", "dim": "#545768", "mute": "#80849a",
         "accent": "#6d5efc", "accent_hover": "#5a4bf0", "accent_ink": "#ffffff",
         "good": "#10b981", "warn": "#f59e0b", "bad": "#e5487a", "alarm": "#f97316", "info": "#3b82f6",
-        # shell: pink-to-blue wash, frosted cards, charcoal primary, cyan-lilac selection
+        # shell: frosted cards, charcoal primary, flat neutral selection
         "ground_a": "#fbe8f1", "ground_b": "#f2f1fb", "ground_c": "#e1eafe",
         "glass": "rgba(255,255,255,0.55)", "glass_line": "rgba(255,255,255,0.95)", "card": "rgba(255,255,255,0.86)",
         "primary": "#232329", "primary_hover": "#3b3b45", "primary_ink": "#ffffff",
-        "sel_a": "#c3ebfb", "sel_b": "#e6cffc", "sel_ink": "#15161b",
+        "sel": "#ebeaf6", "sel_line": "#d6d4ec", "sel_ink": "#15161b",
     },
     "cyan": {
         "label": "Cyan", "swatch": "#06b6d4",
@@ -121,8 +121,8 @@ def _derive_shell_tokens(c: dict):
     c.setdefault("primary", c["accent"])
     c.setdefault("primary_hover", c["accent_hover"])
     c.setdefault("primary_ink", c["accent_ink"])
-    c.setdefault("sel_a", _mix(c["surface"], c["accent"], 0.30))
-    c.setdefault("sel_b", _mix(c["surface"], c["accent"], 0.14))
+    c.setdefault("sel", _mix(c["surface"], c["accent"], 0.22))
+    c.setdefault("sel_line", _mix(c["surface"], c["accent"], 0.42))
     c.setdefault("sel_ink", c["text"])
 
 
@@ -146,7 +146,8 @@ def load_fonts():
 def build_qss() -> str:
     _derive_shell_tokens(C)
     acc = C["accent"]
-    sel = f"qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {C['sel_a']}, stop:1 {C['sel_b']})"
+    sel = C["sel"]
+    sel_line = C["sel_line"]
     return f"""
 * {{ font-family: '{UI_FONT}', 'Inter', 'Cantarell', sans-serif; font-size: 14px; color: {C['text']}; }}
 QMainWindow, QDialog {{ background: {C['bg']}; }}
@@ -168,7 +169,7 @@ QLabel#quicklabel {{ font-size: 13.5px; font-weight: 500; background: transparen
 QPushButton#nav {{ background: {C['card']}; border: 1px solid {C['line']}; border-radius: 14px; text-align: left; padding: 0 14px;
     min-height: 46px; color: {C['dim']}; }}
 QPushButton#nav:hover {{ background: {C['hover']}; border-color: {C['line2']}; }}
-QPushButton#nav:checked {{ background: {sel}; border: 1px solid transparent; }}
+QPushButton#nav:checked {{ background: {sel}; border: 1px solid {sel_line}; }}
 #navcount {{ color: {C['mute']}; font-family: '{MONO_FONT}'; font-size: 12px; background: transparent; }}
 QPushButton#searchpill {{ background: {C['card']}; border: 1px solid {C['glass_line']}; border-radius: 26px; min-height: 52px;
     text-align: left; padding: 0 6px 0 16px; }}
@@ -216,7 +217,7 @@ QFrame#linkcard QLabel#linkicon {{ background: #ffffff; border: 1px solid {C['li
 QToolButton#modetile {{ background: {C['card']}; border: 1px solid {C['glass_line']}; border-radius: 20px; padding: 12px 6px 10px 6px;
     font-size: 14px; font-weight: 500; color: {C['text']}; }}
 QToolButton#modetile:hover {{ border-color: {C['line2']}; background: {C['hover']}; }}
-QToolButton#modetile[active="true"] {{ background: {sel}; border-color: transparent; }}
+QToolButton#modetile[active="true"] {{ background: {sel}; border-color: {sel_line}; }}
 QFrame#bigcomposer {{ background: {C['card']}; border: 1px solid {C['glass_line']}; border-radius: 24px; }}
 QFrame#bigcomposer[focus="true"] {{ border-color: {acc}; }}
 QLineEdit#bigask {{ background: transparent; border: none; padding: 0; min-height: 48px; font-size: 16px; }}
@@ -256,7 +257,7 @@ QFrame#tile {{ background: {C['card']}; border: 1px solid {C['glass_line']}; bor
 QFrame#divider {{ background: {C['line']}; min-height: 1px; max-height: 1px; border: none; }}
 QFrame#row {{ background: {C['card']}; border: 1px solid {C['line']}; border-radius: 16px; }}
 QFrame#row:hover {{ background: {C['hover']}; border-color: {C['line2']}; }}
-QFrame#row[selected="true"] {{ background: {sel}; border-color: transparent; }}
+QFrame#row[selected="true"] {{ background: {sel}; border-color: {sel_line}; }}
 QFrame#row[tone="alarm"] {{ background: {rgba(C['alarm'], 0.08)}; border: 1px solid {rgba(C['alarm'], 0.35)}; }}
 QFrame#composer {{ background: {C['card']}; border: 1px solid {C['glass_line']}; border-radius: 20px; }}
 QFrame#composer[focus="true"] {{ border-color: {acc}; }}
