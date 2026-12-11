@@ -504,7 +504,8 @@ def describe_trigger(tr: dict | None) -> str:
     if k == "file":
         return f"When a new {tr.get('pattern') or 'file'} lands in {tr.get('folder', '~/Downloads')}"
     if k == "web":
-        return f"When {re.sub(r'^https?://(www\.)?', '', tr.get('url', ''))[:40]} updates"
+        host = re.sub(r"^https?://(www\.)?", "", tr.get("url", ""))[:40]
+        return f"When {host} updates"
     if k == "webhook":
         return "When an outside app calls its webhook"
     if k == "startup":
