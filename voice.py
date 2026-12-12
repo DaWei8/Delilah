@@ -305,10 +305,15 @@ def _voice_key(spec: str) -> str:
         return spec + tone                                  # a built-in voice name like "alba"
 
 
-def _tts_cache_path(spoken: str) -> Path:
-    voice_spec = _voice_key(config.pocket_voice())
-    # keyed on the words actually spoken, so clips saved before numbers were spelt out aren't replayed
-    key = hashlib.sha1(f"{voice_spec}|{_say_numbers(spoken)}".encode("utf-8")).hexdigest()[:16]
+def _tts_cache_path(spoken: str, emotion: str = "neutral") -> Path:
+    import emotion_voice
+    emo = emotion_voice.normalize_emotion(emotion)
+    vspec_raw, _ = emotion_voice.resolve_voice_spec(
+        config.pocket_voice(), emo, voice_name=str(getattr(config, "VOICE", "delilah"))
+    )
+    voice_spec = _voice_key(vspec_raw)
+    # keyed on the words actually spoken + emotion, so clips saved before numbers/emotions aren't replayed
+    key = hashlib.sha1(f"{voice_spec}|{emo}|{_say_numbers(spoken)}".encode("utf-8")).hexdigest()[:16]
     return TTS_CACHE_DIR / f"{key}.wav"
 
 
@@ -376,11 +381,19 @@ def _play_cached_wav(wav_path: Path, display_text: str, spoken: str, on_done=Non
                 pass
 
 
-def _get_pocket_voice_state(model):
-    voice_spec = config.pocket_voice()
+def _get_pocket_voice_state_ex(model, emotion: str = "neutral") -> tuple[object, bool]:
+    import emotion_voice
+    voice_spec, has_custom = emotion_voice.resolve_voice_spec(
+        config.pocket_voice(), emotion, voice_name=str(getattr(config, "VOICE", "delilah"))
+    )
     if voice_spec not in _pocket_state_cache:
         _pocket_state_cache[voice_spec] = model.get_state_for_audio_prompt(voice_spec, truncate=True)
-    return _pocket_state_cache[voice_spec]
+    return _pocket_state_cache[voice_spec], has_custom
+
+
+def _get_pocket_voice_state(model, emotion: str = "neutral"):
+    state, _ = _get_pocket_voice_state_ex(model, emotion=emotion)
+    return state
 
 
 def _engine() -> str:
@@ -659,14 +672,16 @@ _KOKORO_PHONEME_OVERRIDES = {
 }
 
 
-def _synthesize_to_wav(text: str, out_path: str):
-    text = _say_numbers(text)
+def _synthesize_to_wav(text: str, out_path: str, emotion: str = ""):
+    import emotion_voice
+    emo, clean_text = emotion_voice.resolve_emotion(text, emotion)
+    text = _say_numbers(clean_text or text)
     if _use_pocket():
         import soundfile as sf
         import numpy as np
         import re as _re
         model = _get_pocket()
-        state = _get_pocket_voice_state(model)
+        state, has_custom = _get_pocket_voice_state_ex(model, emotion=emo)
         pieces = [p for sent in _re.split(r"(?<=[.!?])\s+", text.strip()) for p in _split_long_for_tts(sent)]
         parts = []
         fade = int(model.sample_rate * 0.006)              # 6 ms in/out: no click where pieces join
@@ -678,7 +693,10 @@ def _synthesize_to_wav(text: str, out_path: str):
                 x[-fade:] *= ramp[::-1]
             parts.append(x)
         samples = np.concatenate(parts) if parts else np.zeros(1, np.float32)
-        sf.write(out_path, _pad_samples(_quiet_pauses(_warm_voice(samples, model.sample_rate), model.sample_rate), model.sample_rate), model.sample_rate, subtype="PCM_16")
+        warmed = _quiet_pauses(_warm_voice(samples, model.sample_rate), model.sample_rate)
+        if emo != "neutral":
+            warmed = emotion_voice.StreamingEmotionShaper(model.sample_rate, emo, has_custom_clip=has_custom).process(warmed)
+        sf.write(out_path, _pad_samples(warmed, model.sample_rate), model.sample_rate, subtype="PCM_16")
         return
     if _use_kokoro():
         import soundfile as sf
@@ -695,7 +713,10 @@ def _synthesize_to_wav(text: str, out_path: str):
             sentence_pause=0.32,
             clause_pause=0.14,
         )
-        sf.write(out_path, _pad_samples(_warm_voice(samples, sr), sr), sr, subtype="PCM_16")
+        warmed = _warm_voice(samples, sr)
+        if emo != "neutral":
+            warmed = emotion_voice.StreamingEmotionShaper(sr, emo, has_custom_clip=False).process(warmed)
+        sf.write(out_path, _pad_samples(warmed, sr), sr, subtype="PCM_16")
         return
     if _engine() == "system" and _system_to_wav(text, out_path):
         return
@@ -706,7 +727,10 @@ def _synthesize_to_wav(text: str, out_path: str):
         try:
             import soundfile as sf
             arr, sr = sf.read(out_path, dtype="float32")
-            sf.write(out_path, _pad_samples(_warm_voice(arr, sr), sr), sr, subtype="PCM_16")
+            warmed = _warm_voice(arr, sr)
+            if emo != "neutral":
+                warmed = emotion_voice.StreamingEmotionShaper(sr, emo, has_custom_clip=False).process(warmed)
+            sf.write(out_path, _pad_samples(warmed, sr), sr, subtype="PCM_16")
         except Exception:
             pass
 
@@ -1161,13 +1185,15 @@ def _split_clauses_text(text: str) -> list[str]:
     return out
 
 
-def _iter_stream_clauses(token_iter, on_text=None):
-    """Consume streamed LLM tokens, update display via on_text, and yield speakable clauses early."""
+def _iter_stream_clauses(token_iter, on_text=None, emotion_box: dict | None = None):
+    """Consume streamed LLM tokens, strip/capture [emotion] tags, update display via on_text, and yield speakable clauses early."""
     import re
+    import emotion_voice
     full_buf = ""
     pending = ""
     first_emitted = False
     last_text_at = 0.0
+    parser = emotion_voice.StreamEmotionParser()
     sent_re = re.compile(r"^(.*?[.!?])(?:\s+(.*)|$)", re.S)
     clause_re = re.compile(r"^(.{18,75}?[,;—:])\s+(.+)$", re.S)
     phrase_re = re.compile(
@@ -1175,9 +1201,14 @@ def _iter_stream_clauses(token_iter, on_text=None):
         re.S | re.I,
     )
 
-    for tok in token_iter:
+    for raw_tok in token_iter:
         if _stream_abort_ev.is_set():
             return
+        if not raw_tok:
+            continue
+        tok = parser.feed(raw_tok)
+        if emotion_box is not None and parser.emotion and not emotion_box.get("emotion"):
+            emotion_box["emotion"] = parser.emotion
         if not tok:
             continue
         full_buf += tok
@@ -1221,6 +1252,12 @@ def _iter_stream_clauses(token_iter, on_text=None):
                     continue
             break
 
+    tail_tok = parser.flush()
+    if emotion_box is not None and parser.emotion and not emotion_box.get("emotion"):
+        emotion_box["emotion"] = parser.emotion
+    if tail_tok:
+        full_buf += tail_tok
+        pending += tail_tok
     if on_text and full_buf.strip() and not _stream_abort_ev.is_set():
         try:
             on_text(full_buf.strip())
@@ -1240,9 +1277,10 @@ def _raw_pcm_cmd(sr: int) -> list[str]:
 
 
 def _speak_pocket_stream(clauses_iter, display_text: str = "", on_done=None, on_start=None, ui_sound: str = "",
-                         cache_path: Path | None = None):
+                         cache_path: Path | None = None, emotion: str = "", emotion_box: dict | None = None):
     """Stream Pocket TTS frames directly into a single raw PCM pipe (~225 ms TTFA, zero inter-clause gaps)."""
     import numpy as np
+    import emotion_voice
     global _proc, _speaking_until, _synthesizing, _playback_started_at
     aborted = False
     proc = None
@@ -1255,9 +1293,11 @@ def _speak_pocket_stream(clauses_iter, display_text: str = "", on_done=None, on_
     try:
         with _lock:
             model = _get_pocket()
-            state = _get_pocket_voice_state(model)
         sr = int(model.sample_rate)
         cond = _StreamWarmConditioner(sr)
+        state = None
+        shaper = None
+        active_emo = emotion_voice.normalize_emotion(emotion) if emotion else ""
         first_frame = True
         t_stream_start = 0.0
         samples_written = 0
@@ -1308,6 +1348,12 @@ def _speak_pocket_stream(clauses_iter, display_text: str = "", on_done=None, on_
                 break
             if not clause.strip():
                 continue
+            if state is None:
+                emo_pick = active_emo or (emotion_box.get("emotion", "") if emotion_box else "") or emotion_voice.infer_emotion(caption or clause)
+                active_emo = emotion_voice.normalize_emotion(emo_pick)
+                with _lock:
+                    state, has_custom = _get_pocket_voice_state_ex(model, emotion=active_emo)
+                shaper = emotion_voice.StreamingEmotionShaper(sr, active_emo, has_custom_clip=has_custom)
             # Estimate max tokens generously from clause length so long sentences never clip
             est_tokens = max(55, min(260, int(len(clause.split()) * 4.5) + 30))
             clause_stop = threading.Event()
@@ -1340,6 +1386,8 @@ def _speak_pocket_stream(clauses_iter, display_text: str = "", on_done=None, on_
                             gen_t += took
                         got += raw_f32.size / sr
                         warm_f32 = cond.process(raw_f32)
+                        if shaper is not None:
+                            warm_f32 = shaper.process(warm_f32)
 
                         if first_frame:
                             first_frame = False
@@ -1491,36 +1539,49 @@ def _speak_pocket_stream(clauses_iter, display_text: str = "", on_done=None, on_
 
 
 def _speak_blocking(text: str = "", spoken: str = "", on_done=None, on_start=None,
-                    ui_sound: str = "", token_iter=None, on_text=None):
+                    ui_sound: str = "", token_iter=None, on_text=None, emotion: str = ""):
     """Synthesize and play one utterance to completion (streams frames when Pocket TTS is active)."""
+    import emotion_voice
+    emotion_box = {"emotion": emotion_voice.normalize_emotion(emotion) if emotion else ""}
     if _use_pocket():
         cpath = None
         if token_iter is None and spoken and 0 < len(spoken) <= 72:
-            cpath = _tts_cache_path(spoken)
+            emo_for_cache = emotion_box["emotion"] or emotion_voice.infer_emotion(text or spoken)
+            cpath = _tts_cache_path(spoken, emotion=emo_for_cache)
             if cpath.is_file():
                 _play_cached_wav(cpath, text or spoken, spoken, on_done=on_done, on_start=on_start, ui_sound=ui_sound)
                 return
         clauses = (
-            _iter_stream_clauses(token_iter, on_text=on_text)
+            _iter_stream_clauses(token_iter, on_text=on_text, emotion_box=emotion_box)
             if token_iter is not None
             else _split_clauses_text(text or spoken)
         )
         _speak_pocket_stream(clauses, display_text=text, on_done=on_done, on_start=on_start,
-                             ui_sound=ui_sound, cache_path=cpath)
+                             ui_sound=ui_sound, cache_path=cpath, emotion=emotion_box["emotion"], emotion_box=emotion_box)
         return
 
     # Fallback (Kokoro / Piper): collect tokens if streamed, then synthesize WAV
     if token_iter is not None:
         buf = []
-        for tok in token_iter:
+        parser = emotion_voice.StreamEmotionParser()
+        for raw_tok in token_iter:
             if _stream_abort_ev.is_set():
                 return
-            buf.append(tok)
-            if on_text:
-                try:
-                    on_text("".join(buf).strip())
-                except Exception:
-                    pass
+            tok = parser.feed(raw_tok)
+            if parser.emotion and not emotion_box["emotion"]:
+                emotion_box["emotion"] = parser.emotion
+            if tok:
+                buf.append(tok)
+                if on_text:
+                    try:
+                        on_text("".join(buf).strip())
+                    except Exception:
+                        pass
+        tail_tok = parser.flush()
+        if parser.emotion and not emotion_box["emotion"]:
+            emotion_box["emotion"] = parser.emotion
+        if tail_tok:
+            buf.append(tail_tok)
         text = "".join(buf).strip()
         spoken = _clean_for_speech(text)
         if not spoken:
@@ -1538,7 +1599,7 @@ def _speak_blocking(text: str = "", spoken: str = "", on_done=None, on_start=Non
         with _lock:
             fd, tmp = tempfile.mkstemp(prefix="delilah_", suffix=".wav")
             os.close(fd)
-            _synthesize_to_wav(spoken, tmp)
+            _synthesize_to_wav(spoken, tmp, emotion=emotion_box["emotion"])
         if ui_sound:
             play_ui(ui_sound, wait=True)
         rem_ui = _ui_until - time.time()
@@ -1647,8 +1708,10 @@ def carry_silence(fn):
     return run
 
 
-def queue_speak(text: str, on_done=None, on_start=None, priority: int = 5, ui_sound: str = ""):
+def queue_speak(text: str, on_done=None, on_start=None, priority: int = 5, ui_sound: str = "", emotion: str = ""):
     """Enqueue speech so multiple events (notifications, alarms, replies) play in order without cutting off."""
+    import emotion_voice
+    emo, clean_text = emotion_voice.resolve_emotion(text, emotion)
     if _is_silent():
         for cb in (on_start, on_done):
             if cb:
@@ -1657,37 +1720,54 @@ def queue_speak(text: str, on_done=None, on_start=None, priority: int = 5, ui_so
                 except Exception:
                     pass
         return
-    spoken = _clean_for_speech(text)
+    spoken = _clean_for_speech(clean_text)
     if not spoken:
         if on_done:
             on_done()
         return
     _ensure_speech_worker()
     _speech_q.put((priority, next(_speech_seq), {
-        "text": text,
+        "text": clean_text,
         "spoken": spoken,
         "on_done": on_done,
         "on_start": on_start,
         "ui_sound": ui_sound,
+        "emotion": emo,
     }))
 
 
-def speak_async(text: str, on_done=None, interrupt: bool = False):
+def speak_async(text: str, on_done=None, interrupt: bool = False, emotion: str = ""):
     """Synthesize and speak text in order (or interrupt current speech if interrupt=True)."""
     if interrupt:
         stop_speaking(clear_queue=True)
-    queue_speak(text, on_done=on_done, priority=2)
+    queue_speak(text, on_done=on_done, priority=2, emotion=emotion)
+
+
+def preview_emotion(emotion: str, text: str = ""):
+    """Speak a short sample line in one of the 6 emotions (`neutral`, `jovial`, `curious`, `stern`, `calm`, `urgent`)."""
+    import emotion_voice
+    emo = emotion_voice.normalize_emotion(emotion)
+    samples = {
+        "neutral": "Ready whenever you are.",
+        "jovial": "Awesome, that worked on the first try!",
+        "curious": "Hmm, interesting — did you want me to look closer at that?",
+        "stern": "Hold on. I blocked that because it didn't look safe.",
+        "calm": "No worries at all. Take your time, I've got it handled.",
+        "urgent": "Heads up! Your timer is up right now.",
+    }
+    speak_async(text or samples.get(emo, samples["neutral"]), interrupt=True, emotion=emo)
 
 
 def speak_stream(token_iter, on_text=None, on_done=None, priority: int = 2, interrupt: bool = False,
-                 return_status: bool = False):
+                 return_status: bool = False, emotion: str = ""):
     """Stream an LLM token iterator into clause-by-clause TTS in real time and return full generated text.
 
     Producer (LLM token generation) runs in the caller's thread while the speech worker
     consumes tokens from a thread-safe queue and starts speaking the first clause within ~400 ms.
     """
+    import emotion_voice
     if _is_silent():
-        ans = "".join(t for t in token_iter if t).strip()
+        ans = emotion_voice.strip_emotion_tags("".join(t for t in token_iter if t).strip())
         for cb, arg in ((on_text, ans), (on_done, None)):
             if cb and (ans or arg is None):
                 try:
@@ -1720,6 +1800,7 @@ def speak_stream(token_iter, on_text=None, on_done=None, priority: int = 2, inte
         "on_start": started_ev.set,
         "on_finish": finished_ev.set,
         "ui_sound": "",
+        "emotion": emotion,
     }))
 
     try:
@@ -1730,7 +1811,7 @@ def speak_stream(token_iter, on_text=None, on_done=None, priority: int = 2, inte
     finally:
         tok_q.put(None)
 
-    ans = "".join(collected).strip()
+    ans = emotion_voice.strip_emotion_tags("".join(collected).strip())
     if ans and not (started_ev.is_set() or finished_ev.is_set() or _stream_abort_ev.is_set()):
         deadline = time.monotonic() + 18.0
         while time.monotonic() < deadline:

@@ -300,12 +300,16 @@ def _install_adversarial_sandbox(target_os: str, sandbox_dir: pathlib.Path):
         subprocess.Popen = _mac_popen  # type: ignore[assignment]
 
 
+_KEEP_QT_APP = None
+
+
 def run_os_fullstack_test(target_os: str, native: bool = False) -> dict:
     """Execute the full Delilah stack on `target_os` (`linux`, `win32`, or `darwin`)."""
+    global _KEEP_QT_APP
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     t0 = time.perf_counter()
 
-    with tempfile.TemporaryDirectory(prefix=f"delilah-proof-{target_os}-") as td:
+    with tempfile.TemporaryDirectory(prefix=f"delilah-proof-{target_os}-", ignore_cleanup_errors=True) as td:
         sb = pathlib.Path(td)
         if not native:
             if target_os in ("win32", "darwin"):
@@ -410,6 +414,7 @@ def run_os_fullstack_test(target_os: str, native: bool = False) -> dict:
         import ui_kit, pill_ds, overlay, hub
 
         app = QApplication.instance() or QApplication([])
+        _KEEP_QT_APP = app  # prevent C++ ~QApplication() from blocking on background QThreadPool scans before os._exit(0)
         ui_kit.apply_theme("blue")
 
         ov = overlay.Overlay()
@@ -450,6 +455,15 @@ def run_os_fullstack_test(target_os: str, native: bool = False) -> dict:
         from PyQt6.QtCore import QThreadPool
         QThreadPool.globalInstance().clear()
 
+        # Release SQLite handles before TemporaryDirectory cleanup (Windows WinError 32 lock)
+        try:
+            con = getattr(getattr(store, "_tl", None), "con", None)
+            if con is not None:
+                con.close()
+                store._tl.con = None
+        except Exception:
+            pass
+
         elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
         return {
             "os": target_os,
@@ -474,11 +488,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--worker-os", choices=["linux", "win32", "darwin"], default="")
     ap.add_argument("--native", action="store_true", help="Run native check on current host OS only")
+    ap.add_argument("--result-file", default="", help="Write worker JSON result to file")
     args = ap.parse_args()
 
     if args.worker_os:
         res = run_os_fullstack_test(args.worker_os, native=args.native)
-        print("PROOF_RESULT_JSON:" + json.dumps(res), flush=True)
+        payload = json.dumps(res)
+        if args.result_file:
+            pathlib.Path(args.result_file).write_text(payload, encoding="utf-8")
+        print("PROOF_RESULT_JSON:" + payload, flush=True)
         os._exit(0)
 
     print("=====================================================================")
@@ -491,18 +509,53 @@ def main():
     targets = [sys.platform] if args.native else ["linux", "win32", "darwin"]
     results = []
     for idx, tos in enumerate(targets, start=2):
-        cmd = [sys.executable, str(pathlib.Path(__file__).resolve()), "--worker-os", tos]
-        if args.native:
-            cmd.append("--native")
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-        if p.returncode != 0:
-            print(f"\n[FAIL] {tos} verification failed!\nSTDOUT:\n{p.stdout}\nSTDERR:\n{p.stderr}", file=sys.stderr)
-            sys.exit(1)
-        line = next((ln for ln in p.stdout.splitlines() if ln.startswith("PROOF_RESULT_JSON:")), "")
-        if not line:
-            print(f"\n[FAIL] {tos} produced no result JSON!\nSTDOUT:\n{p.stdout}\nSTDERR:\n{p.stderr}", file=sys.stderr)
-            sys.exit(1)
-        info = json.loads(line.split("PROOF_RESULT_JSON:", 1)[1])
+        with tempfile.TemporaryDirectory(prefix=f"delilah-runner-{tos}-", ignore_cleanup_errors=True) as rtd:
+            res_path = pathlib.Path(rtd) / "result.json"
+            out_path = pathlib.Path(rtd) / "stdout.log"
+            err_path = pathlib.Path(rtd) / "stderr.log"
+            cmd = [
+                sys.executable,
+                str(pathlib.Path(__file__).resolve()),
+                "--worker-os",
+                tos,
+                "--result-file",
+                str(res_path),
+            ]
+            if args.native:
+                cmd.append("--native")
+            with open(out_path, "w+b") as out_f, open(err_path, "w+b") as err_f:
+                try:
+                    p = subprocess.run(
+                        cmd,
+                        stdin=subprocess.DEVNULL,
+                        stdout=out_f,
+                        stderr=err_f,
+                        timeout=120,
+                    )
+                except subprocess.TimeoutExpired:
+                    out = out_path.read_text(encoding="utf-8", errors="replace")
+                    err = err_path.read_text(encoding="utf-8", errors="replace")
+                    print(
+                        f"\n[FAIL] {tos} verification timed out after 120s!\nSTDOUT:\n{out}\nSTDERR:\n{err}",
+                        file=sys.stderr,
+                    )
+                    sys.exit(1)
+            out = out_path.read_text(encoding="utf-8", errors="replace")
+            err = err_path.read_text(encoding="utf-8", errors="replace")
+            if p.returncode != 0:
+                print(f"\n[FAIL] {tos} verification failed!\nSTDOUT:\n{out}\nSTDERR:\n{err}", file=sys.stderr)
+                sys.exit(1)
+            if res_path.is_file():
+                info = json.loads(res_path.read_text(encoding="utf-8"))
+            else:
+                line = next((ln for ln in out.splitlines() if ln.startswith("PROOF_RESULT_JSON:")), "")
+                if not line:
+                    print(
+                        f"\n[FAIL] {tos} produced no result JSON!\nSTDOUT:\n{out}\nSTDERR:\n{err}",
+                        file=sys.stderr,
+                    )
+                    sys.exit(1)
+                info = json.loads(line.split("PROOF_RESULT_JSON:", 1)[1])
         results.append(info)
         mode_lbl = "Native Kernel" if (tos == sys.platform or args.native) else "Adversarial OS Sandbox"
         print(
