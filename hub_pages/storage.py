@@ -2,6 +2,7 @@
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -36,7 +37,20 @@ class SizeBar(QWidget):
 
 
 def _open_folder(path: str, select: bool = False):
-    """Show a folder (or a file inside its folder) in Files. Opening is all Delilah does here."""
+    """Show a folder (or a file inside its folder) in Files / Explorer / Finder. Opening is all Delilah does here."""
+    if sys.platform == "win32":
+        norm = os.path.normpath(path)
+        if select and os.path.exists(norm):
+            subprocess.Popen(["explorer", f"/select,{norm}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            target = norm if os.path.isdir(norm) else os.path.dirname(norm)
+            if hasattr(os, "startfile"):
+                os.startfile(target)  # type: ignore[attr-defined]
+        return
+    if sys.platform == "darwin":
+        cmd = ["open", "-R", path] if select else ["open", path if os.path.isdir(path) else os.path.dirname(path)]
+        subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return
     if select and shutil.which("nautilus"):
         cmd = ["nautilus", "--select", path]
     else:
@@ -77,7 +91,7 @@ class StorageSection(QWidget):
         self.crumb = text("", "title")
         nav.addWidget(self.crumb, 1)
         self.home_btn = ui.button("Home", "ghost", lambda: self._go(disk_usage_home()))
-        self.root_btn = ui.button("Whole disk", "ghost", lambda: self._go("/"))
+        self.root_btn = ui.button("Whole disk", "ghost", lambda: self._go(disk_usage_root()))
         nav.addWidget(self.home_btn)
         nav.addWidget(self.root_btn)
         self.body.addLayout(nav)
@@ -92,7 +106,7 @@ class StorageSection(QWidget):
     # ------------------------------------------------------------------ data
     def refresh(self, force: bool = False):
         import disk_usage
-        u = disk_usage.usage("/")
+        u = disk_usage.usage()
         self.k_used.color = "bad" if u["pct"] >= 90 else "warn" if u["pct"] >= 80 else "info"
         self.k_used.set(f"{u['pct']}%", f"{disk_usage.fmt(u['used'])} of {disk_usage.fmt(u['total'])}",
                         value_color="bad" if u["pct"] >= 90 else "")
@@ -218,3 +232,8 @@ class StorageSection(QWidget):
 
 def disk_usage_home() -> str:
     return str(Path.home())
+
+
+def disk_usage_root() -> str:
+    import disk_usage
+    return disk_usage.root_path()

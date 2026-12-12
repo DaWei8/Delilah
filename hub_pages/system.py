@@ -655,7 +655,7 @@ class SystemPage(Page):
             import sysmon
             run_bg(lambda: sysmon.snapshot(0.4), self._on_snap)
         tab = self.tabs.current
-        if tab == "storage" or force or now - self._slow_t > 60:
+        if tab == "storage":
             self.storage.refresh()
         if now - self._slow_t > 60 or force:                     # crashes and battery change slowly
             self._slow_t = now
@@ -699,7 +699,7 @@ class SystemPage(Page):
         self.cpu_note.setText(f"{cpu:.0f}% in use · load {snap['load_1m']:.1f} on {snap['ncpu']} cores")
         self.mem_note.setText(f"{mem:.0f}% in use" + (f" · swap {su:.1f} of {st:.0f} GB" if st else ""))
         import disk_usage
-        u = disk_usage.usage("/")
+        u = disk_usage.usage()
         self.k_disk.color = "bad" if u["pct"] >= 90 else "warn" if u["pct"] >= 80 else "accent"
         self.k_disk.set(f"{u['pct']}% full", f"{disk_usage.fmt(u['free'])} free", value_color="bad" if u["pct"] >= 90 else "")
         self._advise()
@@ -734,7 +734,7 @@ class SystemPage(Page):
         import disk_usage
         incs = sysperf.incidents(7)
         tips = sysperf.advice(snap=self._snap, batt=getattr(self, "_batt", None), incs=incs, crash=self._crashes)
-        sc = sysperf.scores(self._snap, getattr(self, "_batt", None), disk_usage.usage("/"), incs, self._crashes,
+        sc = sysperf.scores(self._snap, getattr(self, "_batt", None), disk_usage.usage(), incs, self._crashes,
                             avg_cpu=getattr(self, "_avg_cpu", None))
         self.score.set(sc)
         w = sc["worst"]
