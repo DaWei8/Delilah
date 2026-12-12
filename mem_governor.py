@@ -261,15 +261,19 @@ class X11GlobalHotkeys(threading.Thread):
             base_mod = 4 | 8
             extra_masks = (0, 2, 16, 2 | 16)
             bindings = {
-                0x0020: "wake",  # XK_space
-                0x0063: "clip",  # XK_c
-                0x0073: "lens",  # XK_s
+                0x0020: "space",    # XK_space: quick tap (<240ms) -> type command bar; hold (>=240ms) -> push-to-talk
+                0x006b: "cmd_bar",  # XK_k: instant inline command bar
+                0x0063: "clip",     # XK_c: Clipboard Ring
+                0x0073: "lens",     # XK_s: Screen Lens OCR
             }
             code_map: dict[int, str] = {}
+            space_kc = 0
             for keysym, action in bindings.items():
                 kc = int(lib.XKeysymToKeycode(dpy, keysym))
                 if kc:
                     code_map[kc] = action
+                    if action == "space":
+                        space_kc = kc
                     for em in extra_masks:
                         lib.XGrabKey(dpy, kc, base_mod | em, root, 0, 1, 1)
             lib.XFlush(dpy)
@@ -296,18 +300,45 @@ class X11GlobalHotkeys(threading.Thread):
 
             ev = XKeyEvent()
             last_fire = 0.0
+            space_down_at = 0.0
+            space_held_fired = False
             while not self._stop.is_set():
                 while lib.XPending(dpy) > 0:
                     lib.XNextEvent(dpy, ctypes.byref(ev))
-                    if ev.type == 2:  # KeyPress
-                        act = code_map.get(int(ev.keycode))
-                        now = time.monotonic()
-                        if act and (now - last_fire) > 0.35:
+                    kc = int(ev.keycode)
+                    act = code_map.get(kc)
+                    now = time.monotonic()
+                    if ev.type == 2 and act:  # KeyPress
+                        if act == "space":
+                            if space_down_at <= 0.0:
+                                space_down_at = now
+                                space_held_fired = False
+                        elif (now - last_fire) > 0.30:
                             last_fire = now
                             try:
                                 self.on_hotkey(act)
                             except Exception:
                                 pass
-                time.sleep(0.06)
+                    elif ev.type == 3 and kc == space_kc and space_down_at > 0.0:  # KeyRelease
+                        # Ignore X11 auto-repeat synthetic release+press pairs (next event immediately KeyPress same keycode)
+                        if lib.XPending(dpy) > 0:
+                            time.sleep(0.004)
+                        held = now - space_down_at
+                        space_down_at = 0.0
+                        if not space_held_fired and (now - last_fire) > 0.22:
+                            last_fire = now
+                            fire_act = "wake" if held >= 0.24 else "cmd_bar"
+                            try:
+                                self.on_hotkey(fire_act)
+                            except Exception:
+                                pass
+                if space_down_at > 0.0 and not space_held_fired and (time.monotonic() - space_down_at) >= 0.24:
+                    space_held_fired = True
+                    last_fire = time.monotonic()
+                    try:
+                        self.on_hotkey("wake")
+                    except Exception:
+                        pass
+                time.sleep(0.04)
         except Exception:
             pass

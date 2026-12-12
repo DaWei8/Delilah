@@ -532,7 +532,7 @@ def _recap(points: list[dict], country: str, brain=None) -> str:
     if not raw and brain is not None and getattr(config, "NEWS_AI_RECAP", True):
         try:
             with brain._acquire_lock(None, timeout=20):
-                brain._ensure()
+                brain._ensure(silent=True)
                 out = brain.llm.create_chat_completion(
                     messages=[{"role": "system", "content": instr + ("\n/no_think" if brain.is_qwen3 else "")},
                               {"role": "user", "content": lines[:2500]}],

@@ -8,6 +8,13 @@ const IFACE = `<node>
   <interface name="org.delilah.Context">
     <method name="FocusedWindow"><arg type="s" direction="out" name="json"/></method>
     <method name="ClearNotifications"><arg type="u" direction="out" name="count"/></method>
+    <method name="DismissBanner"><arg type="b" direction="out" name="hidden"/></method>
+    <method name="ActivateNotification">
+      <arg type="s" direction="in" name="app"/>
+      <arg type="s" direction="in" name="summary"/>
+      <arg type="s" direction="in" name="body"/>
+      <arg type="b" direction="out" name="activated"/>
+    </method>
     <method name="ActivateWindow">
       <arg type="u" direction="in" name="pid"/>
       <arg type="s" direction="in" name="app"/>
@@ -56,6 +63,52 @@ export default class DelilahContextExtension extends Extension {
             source.destroy();
         }
         return cleared;
+    }
+
+    DismissBanner() {
+        try {
+            if (Main.messageTray?._banner) {
+                Main.messageTray._hideNotification?.(true);
+                return true;
+            }
+        } catch (_e) {}
+        return false;
+    }
+
+    ActivateNotification(app, summary, body) {
+        try {
+            const wantApp = (app || '').toLowerCase();
+            const wantSum = (summary || '').toLowerCase();
+            const wantBody = (body || '').toLowerCase().slice(0, 60);
+            const sources = Main.messageTray?.getSources?.() ?? [];
+            let best = null;
+            let bestScore = 0;
+            for (const src of sources) {
+                const sTitle = (src.title ?? '').toLowerCase();
+                for (const n of (src.notifications ?? [])) {
+                    const nTitle = (n.title ?? '').toLowerCase();
+                    const nBody = (n.bannerBodyText ?? n.body ?? '').toLowerCase();
+                    let sc = 0;
+                    if (wantSum && (nTitle === wantSum || sTitle === wantSum))
+                        sc += 4;
+                    else if (wantSum && (nTitle.includes(wantSum) || sTitle.includes(wantSum)))
+                        sc += 2;
+                    if (wantBody && nBody.includes(wantBody))
+                        sc += 4;
+                    if (wantApp && sTitle.includes(wantApp))
+                        sc += 2;
+                    if (sc > bestScore) {
+                        bestScore = sc;
+                        best = n;
+                    }
+                }
+            }
+            if (best && bestScore >= 3) {
+                best.activate();
+                return true;
+            }
+        } catch (_e) {}
+        return false;
     }
 
     // Bring forward the window of a process (pid) or app (wm_class / app id contains `app`),

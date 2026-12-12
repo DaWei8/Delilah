@@ -95,7 +95,9 @@ def capture_screen(path: str = DEFAULT_SCREEN_PATH, allow_portal: bool = False) 
     except Exception:
         pass
 
-    env = dict(os.environ, QT_QPA_PLATFORM="xcb")
+    env = dict(os.environ)
+    if sys.platform.startswith("linux"):
+        env["QT_QPA_PLATFORM"] = "xcb"
     code = (
         "import sys; from PyQt6.QtWidgets import QApplication; "
         "app = QApplication(sys.argv); "

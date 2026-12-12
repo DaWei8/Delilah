@@ -444,8 +444,10 @@ class Skills:
             return Result(f"I couldn't start recording: {e}", "error", "error")
         self._meeting_push(meetings.status_info())
         where = "the room" if mode == "in_person" else "the call"
-        return Result(f"Taking notes from {where}. Say \"Delilah, jot down\" or \"mark that\" for anything important, "
-                      "and \"stop taking notes\" when you're done.", "success")
+        return Result(
+            f"Taking notes from {where}. Keyword listening is muted during the meeting — use the Pill or Hub to mark moments or stop recording.",
+            "success",
+        )
 
     # ---- money ---------------------------------------------------------------
     def money_balance(self, account: str = "") -> Result:
@@ -530,6 +532,39 @@ class Skills:
             parts.append(f"{x['name']}{amt}{due}")
         return Result(f"You have {len(subs)} subscription{'s' if len(subs) != 1 else ''}: " + "; ".join(parts) + ".",
                       "success")
+
+    def money_goals_status(self) -> Result:
+        """Report how much the user needs to make per day, per week, and per month, and whether this week's financial goal is met."""
+        import finance
+        ep = finance.earnings_plan()
+        if not ep["has_goals"]:
+            return Result(
+                "You haven't added any saving plans or financial goals yet. Open the Finance Hub and press New goal or plan to set one up.",
+                "success",
+            )
+        targets = (
+            f"To stay on track across your goals, you need to make {finance.say_amount(ep['need_day'])} per day, "
+            f"{finance.say_amount(ep['need_week'])} per week, and {finance.say_amount(ep['need_month'])} per month."
+        )
+        return Result(f"{ep['spoken']} {targets}", "success")
+
+    def money_add_goal(self, name: str, amount: str, kind: str = "saving", cycle: str = "target") -> Result:
+        import finance
+        val = finance.parse_amount(amount)
+        if not val or val <= 0:
+            return Result("How much is the target amount for that goal?", "error", "error")
+        cur = "USD" if ("$" in amount or "dollar" in amount.lower() or "usd" in amount.lower()) else "NGN"
+        clean_name = (name or ("Income goal" if kind == "income" else "Saving plan")).strip().capitalize()
+        finance.save_goal(clean_name, val, 0.0, None, "", cur, kind=kind, cycle=cycle)
+        pace = finance.goal_pace_preview(val, 0.0, None, cycle)
+        kind_lbl = "financial goal" if kind == "income" else "saving plan"
+        return Result(
+            f"Added your {kind_lbl} for {clean_name} at {finance.say_amount(val, cur)}. "
+            f"That works out to {finance.say_amount(pace['per_day'], cur)} a day, "
+            f"{finance.say_amount(pace['per_week'], cur)} a week, and "
+            f"{finance.say_amount(pace['per_month'], cur)} a month.",
+            "success",
+        )
 
     def money_ask(self, question: str) -> Result:
         """Open questions about your money: the local model answers from your figures (never a cloud model)."""
@@ -1527,21 +1562,45 @@ class Skills:
         clean = (text or "").strip()
         if not clean:
             return Result("There is nothing to summarize.", "dismiss", "done")
+        prompt = clean[:3500]
+        if (
+            mode == "explain"
+            and len(clean) <= 140
+            and "\n" not in clean
+            and len(clean.split()) <= 16
+            and not re.search(r"https?://|[{}();=]|password|secret|token|api[_-]?key", clean, re.I)
+        ):
+            try:
+                import cloud_llm
+                import web_summary
+                if not cloud_llm._blocked_for_privacy(clean):
+                    ref = (web_summary.fetch_summary(clean.strip(" \"'“”.,;:!?")) or "").strip()
+                    if ref:
+                        prompt = f"Topic: {clean}\nReference context: {ref}"
+            except Exception:
+                pass
         if self.stream_speak_cb:
             try:
-                ans = (self.stream_speak_cb(clean[:3500], mode) or "").strip()
+                ans = (self.stream_speak_cb(prompt, mode) or "").strip()
                 if ans:
                     return Result(ans, "success", "done", spoken=True)
             except Exception:
                 pass
         if self.summarize_cb:
             try:
-                ans = (self.summarize_cb(clean[:3500], mode) or "").strip()
+                ans = (self.summarize_cb(prompt, mode) or "").strip()
                 if ans:
                     return Result(ans, "success", "done", spoken=False)
             except Exception:
                 pass
-        return Result(clean[:280], "success", "done", spoken=False)
+        if mode == "explain" and prompt.startswith("Topic:") and "Reference context:" in prompt:
+            return Result(prompt.split("Reference context:", 1)[1].strip(), "success", "done", spoken=False)
+        return Result(
+            "I couldn't generate an explanation right now." if mode == "explain" else clean[:280],
+            "success",
+            "done",
+            spoken=False,
+        )
 
     def browse_web(self, query_or_url: str = "") -> Result:
         import browser_client
@@ -2575,8 +2634,31 @@ class Skills:
                 target = ""
             return self.run(self.time_spent, when=mt.group(2) or "today", activity=target)
         # money: balances, spending, subscriptions (answered locally, never by a cloud model)
-        if re.search(r"\b(?:open|show)\s+(?:me\s+)?(?:my\s+)?(?:money|finances?|spending|budget|transactions)(?:\s+page)?\b", low):
+        if re.search(r"\b(?:open|show)\s+(?:me\s+)?(?:my\s+)?(?:money|finances?|spending|budget|transactions|saving\s+plans?|financial\s+goals?|savings?\s+goals?)(?:\s+page)?\b", low):
             return self.open_hub("money")
+        mg_add = re.search(
+            r"\b(?:add|create|set|start)\s+(?:a\s+|an\s+|my\s+)?(?:(weekly|monthly)\s+)?"
+            r"(saving\s+plan|savings?\s+goal|financial\s+goal|income\s+goal|earning\s+goal)\b(.*)$",
+            low,
+        )
+        if mg_add:
+            cyc_w = mg_add.group(1) or ("weekly" if "every week" in mg_add.group(3) or "per week" in mg_add.group(3)
+                                        else ("monthly" if "every month" in mg_add.group(3) or "per month" in mg_add.group(3) else "target"))
+            kind_w = "income" if any(k in mg_add.group(2) for k in ("financial", "income", "earning")) else "saving"
+            tail = mg_add.group(3)
+            m_amt = re.search(r"((?:₦|\$|ngn\s*|usd\s*)?\d[\d,]*(?:\.\d+)?\s*(?:k|m|thousand|million|naira|dollars?)?)", tail)
+            if m_amt:
+                amt_s = m_amt.group(1)
+                nm_m = re.search(r"\bfor\s+([a-z][a-z0-9 ]{1,28}?)(?:\s+(?:of|at|by|every|per)\b|[.!?]?$)", tail)
+                g_name = nm_m.group(1).strip() if nm_m else ("Weekly goal" if cyc_w == "weekly" else ("Monthly goal" if cyc_w == "monthly" else "Saving plan"))
+                return self.run(self.money_add_goal, name=g_name, amount=amt_s, kind=kind_w, cycle=cyc_w)
+        if re.search(
+            r"\b(?:have i|did i)\s+(?:met|meet|hit|reach|reached)\s+(?:my\s+)?(?:weekly\s+)?(?:financial|saving|savings|income|earning|money)\s+goals?\b|"
+            r"\bhow much (?:money )?(?:do i need|should i) (?:to )?(?:make|earn|save)\b|"
+            r"\b(?:my\s+)?(?:saving\s+plans?|savings?\s+goals?|financial\s+goals?|weekly\s+(?:financial\s+)?goal)\b",
+            low,
+        ):
+            return self.run(self.money_goals_status)
         mb = re.search(r"\b(?:set|update|change)\s+(?:my\s+)?([a-z][a-z ]{1,20}?)\s+balance\s+(?:to|as)\s+(.+)$", low) \
             or re.search(r"\bmy\s+([a-z][a-z ]{1,20}?)\s+balance\s+is\s+(.+)$", low)
         if mb:

@@ -325,7 +325,7 @@ def _ask_model(brain, app: str, title: str) -> str | None:
         msgs += [{"role": "user", "content": q}, {"role": "assistant", "content": ans}]
     msgs.append({"role": "user", "content": f"[{app}] {title}"[:160]})
     with brain._acquire_lock(None, timeout=2):         # one at a time, so you're never kept waiting
-        brain._ensure()
+        brain._ensure(silent=True)
         out = brain.llm.create_chat_completion(messages=msgs, temperature=0.0, max_tokens=8, grammar=_grammar)
         brain.last_used = time.time()
     ans = (out["choices"][0]["message"]["content"] or "").strip()

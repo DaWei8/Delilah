@@ -595,7 +595,7 @@ class Recorder:
             from faster_whisper import WhisperModel
             self._live_model = WhisperModel(
                 LIVE_MODEL, device="cpu", compute_type="int8",
-                cpu_threads=min(3, getattr(config, "WHISPER_THREADS", 4)),
+                cpu_threads=min(2, getattr(config, "WHISPER_THREADS", 2)),
                 download_root=str(config.WHISPER_DIR),
             )
         return self._live_model
@@ -658,8 +658,10 @@ class Recorder:
                 a, beam_size=1, vad_filter=True, language="en",
                 initial_prompt=prompt, condition_on_previous_text=False, without_timestamps=False,
             )
+            import cpu_governor
             seg_utts = []
             for s in segs:
+                cpu_governor.throttle()
                 t = " ".join(s.text.split())
                 if t and not _HALLUCINATION.match(t):
                     seg_utts.append({"t0": start + s.start, "t1": start + s.end, "speaker": who, "text": t})
@@ -1058,7 +1060,12 @@ def transcribe(mid: int, progress=None, force_retranscribe: bool = False) -> lis
                 initial_prompt=prompt, condition_on_previous_text=False,
                 vad_parameters={"min_silence_duration_ms": 450},
             )
-            collected = list(segs)
+            import cpu_governor
+            cpu_governor.reset_throttle_window()
+            collected = []
+            for _sg in segs:
+                cpu_governor.throttle()
+                collected.append(_sg)
             utts.extend(_utterances(collected, offset_s, who))
             done_sec += len(chunk_audio) / SR
             if progress:
@@ -1177,7 +1184,7 @@ def _load_notes_llm(brain=None):
     if _notes_llm is None and path:
         import os as _os
         from llama_cpp import Llama
-        nth = min(4, max(2, (_os.cpu_count() or 4) // 2))
+        nth = min(2, getattr(config, "LLM_THREADS", 2))
         print(f"[meeting] writing notes with {path.name} (threads={nth})", flush=True)
         _notes_llm = Llama(
             model_path=str(path), n_ctx=4096, n_batch=512, n_ubatch=512,

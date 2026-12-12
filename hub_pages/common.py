@@ -266,8 +266,10 @@ class Page(QWidget):
         w = self.width()
         side = 40 if w >= 960 else 24 if w >= 620 else 14
         self._col.setContentsMargins(side, 24 if w >= 620 else 16, side, 40)
-        # header actions drop under the title when they'd crowd it
-        want = QBoxLayout.Direction.TopToBottom if w < 680 else QBoxLayout.Direction.LeftToRight
+        # header actions drop under the title whenever they would leave less than 340px for the title & subtitle
+        act_w = self.actions.sizeHint().width() if self.actions.count() else 0
+        min_row_w = max(680, act_w + 340 + 2 * side)
+        want = QBoxLayout.Direction.TopToBottom if w < min_row_w else QBoxLayout.Direction.LeftToRight
         if self._top.direction() != want:
             self._top.setDirection(want)
             self._top.setAlignment(self.actions, Qt.AlignmentFlag.AlignLeft if want == QBoxLayout.Direction.TopToBottom

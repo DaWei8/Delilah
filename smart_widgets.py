@@ -548,13 +548,22 @@ def money_pulse_snapshot() -> dict:
         due = finance.due_soon(7) or []
         accs = snap.get("accounts") or []
         bal = sum(float(a.get("balance") or 0.0) for a in accs if (a.get("currency") or "NGN") == "NGN" and a.get("balance") is not None)
+        ep = finance.earnings_plan(usd_ngn=rate)
         if hide:
             today_str, cap_str, month_str, bal_str = "₦••••", "₦••••", "₦••••", "₦••••"
+            need_day_str = need_week_str = need_month_str = "₦••••"
+            week_prog_str = week_target_str = week_left_str = "₦••••"
         else:
             today_str = finance.fmt(today_out, "NGN", short=True)
             cap_str = finance.fmt(daily_cap, "NGN", short=True) if daily_cap > 0 else "No cap"
             month_str = finance.fmt(month_out, "NGN", short=True)
             bal_str = finance.fmt(bal, "NGN", short=True) if bal > 0 else ""
+            need_day_str = finance.fmt(ep["need_day"], "NGN", short=True)
+            need_week_str = finance.fmt(ep["need_week"], "NGN", short=True)
+            need_month_str = finance.fmt(ep["need_month"], "NGN", short=True)
+            week_prog_str = finance.fmt(ep["week_progress"], "NGN", short=True)
+            week_target_str = finance.fmt(ep["week_target"], "NGN", short=True)
+            week_left_str = finance.fmt(ep["week_shortfall"], "NGN", short=True)
         frac = min(1.5, today_out / daily_cap) if daily_cap > 0 else 0.0
         return {
             "today_str": today_str,
@@ -566,6 +575,16 @@ def money_pulse_snapshot() -> dict:
             "due_count": len(due),
             "due_next": due[0].get("name", "") if due else "",
             "hide": hide,
+            "has_goals": bool(ep["has_goals"]),
+            "need_day_str": need_day_str,
+            "need_week_str": need_week_str,
+            "need_month_str": need_month_str,
+            "week_prog_str": week_prog_str,
+            "week_target_str": week_target_str,
+            "week_left_str": week_left_str,
+            "week_pct": float(ep["week_pct"]),
+            "week_met": bool(ep["week_met"]),
+            "week_target": float(ep["week_target"]),
         }
     except Exception:
         rate = get_usd_ngn_rate(allow_network=False)

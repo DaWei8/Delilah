@@ -19,7 +19,9 @@ import time
 import config
 
 dictating_fn = lambda: False        # set by the assistant: True while dictation is on
+pill_active_fn = lambda: False      # set by the GUI: True while Delilah's Pill is visible and not paused
 _lock = threading.Lock()
+_banner_lock = threading.Lock()
 _held: list[tuple[str, str]] = []
 _call = {"t": 0.0, "apps": []}
 
@@ -112,33 +114,83 @@ def active(urgent: bool = False) -> bool:
     return bool(reason(urgent))
 
 
-# ---- other apps' pop-ups (GNOME Do Not Disturb), only while a focus session runs ----
+# ---- other apps' pop-ups (GNOME Do Not Disturb), while Delilah's Pill handles notifications or Focus runs ----
 _BANNERS = ["org.gnome.desktop.notifications", "show-banners"]
 
 
-def sync_banners():
-    """Turn the desktop's pop-ups off when a focus session starts and back on when it ends. Only undoes what
-    it did itself: if you had Do Not Disturb on already, it is left alone. The desktop still shows urgent
-    (critical) notifications in Do Not Disturb. Remembered in the database, so a restart mid-focus is fine."""
+def pill_owns_banners() -> bool:
+    """True when Delilah's Pill is actively displaying notifications and should suppress duplicate OS pop-ups."""
+    if not getattr(config, "PILL_REPLACES_OS_BANNERS", True):
+        return False
+    try:
+        if not pill_active_fn():
+            return False
+    except Exception:
+        return False
+    try:
+        import notifications
+        if notifications.get_notification_mode() == "ignore_all":
+            return False
+    except Exception:
+        pass
+    return True
+
+
+def dismiss_active_banner():
+    """Hide any active GNOME top-center banner (e.g. critical-urgency pop-up) while keeping it in the tray."""
+    import shutil
+    import subprocess
+    if not shutil.which("gdbus"):
+        return
+    try:
+        subprocess.Popen(
+            [
+                "gdbus", "call", "--session",
+                "--dest", "org.delilah.Context",
+                "--object-path", "/org/delilah/Context",
+                "--method", "org.delilah.Context.DismissBanner",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        pass
+
+
+def sync_banners(force_release: bool = False):
+    """Suppress duplicate desktop pop-up banners while Delilah's Pill is active (or during a Focus session)
+    and restore them automatically when paused, switched to ignore_all, or stopped. Only undoes what Delilah
+    switched off herself: if you already had Do Not Disturb on manually, it is left alone."""
     import shutil
     import subprocess
     if not shutil.which("gsettings"):
         return
-    try:
-        import store
-        mine = store.get_setting("focus_dnd", "") == "1"
-        if focusing() and getattr(config, "FOCUS_BLOCKS_APP_POPUPS", True):
-            if not mine:
-                on = subprocess.run(["gsettings", "get", *_BANNERS], capture_output=True, text=True,
-                                    timeout=3).stdout.strip()
+    with _banner_lock:
+        try:
+            import store
+            mine = store.get_setting("focus_dnd", "") == "1"
+            want_suppress = (not force_release) and (
+                pill_owns_banners()
+                or (focusing() and getattr(config, "FOCUS_BLOCKS_APP_POPUPS", True))
+            )
+            if want_suppress:
+                on = subprocess.run(
+                    ["gsettings", "get", *_BANNERS], capture_output=True, text=True, timeout=3
+                ).stdout.strip()
                 if on == "true":
                     subprocess.run(["gsettings", "set", *_BANNERS, "false"], timeout=3)
                     store.set_setting("focus_dnd", "1")
-        elif mine:
-            subprocess.run(["gsettings", "set", *_BANNERS, "true"], timeout=3)
-            store.set_setting("focus_dnd", "")
-    except Exception as e:
-        print(f"[quiet] pop-up switch failed: {e}", flush=True)
+            elif mine:
+                subprocess.run(["gsettings", "set", *_BANNERS, "true"], timeout=3)
+                store.set_setting("focus_dnd", "")
+        except Exception as e:
+            print(f"[quiet] pop-up switch failed: {e}", flush=True)
+
+
+def release_banners():
+    """Restore native desktop notification banners when Delilah pauses or exits."""
+    sync_banners(force_release=True)
 
 
 def hold(title: str, text: str):

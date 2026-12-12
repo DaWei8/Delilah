@@ -123,8 +123,11 @@ class PocketTTSProxy:
         try:
             import config
             env = dict(os.environ)
-            env["OMP_NUM_THREADS"] = "4"
-            env["MKL_NUM_THREADS"] = "4"
+            env["OMP_NUM_THREADS"] = "1"
+            env["MKL_NUM_THREADS"] = "1"
+            env["OPENBLAS_NUM_THREADS"] = "1"
+            env["OMP_WAIT_POLICY"] = "PASSIVE"
+            env["GOMP_SPINCOUNT"] = "0"
             env["DELILAH_POCKET_VOICE"] = config.pocket_voice()
             proc = subprocess.Popen(
                 [sys.executable, str(Path(__file__).resolve()), "--serve", "--out-fd", str(w_fd)],
@@ -227,8 +230,15 @@ def _serve_main(out_fd: int):
         signal.signal(signal.SIGUSR1, _on_sigusr1)
     states: dict[str, object] = {}
     try:
+        import cpu_governor
+        cpu_governor.configure_env(threads=2)
+        cpu_governor.lower_priority(3)
         import torch
-        torch.set_num_threads(4)
+        torch.set_num_threads(2)
+        try:
+            torch.set_flush_denormal(True)
+        except Exception:
+            pass
         try:
             torch.set_num_interop_threads(1)
         except RuntimeError:
@@ -282,15 +292,17 @@ def _serve_main(out_fd: int):
             if vspec not in states:
                 states[vspec] = model.get_state_for_audio_prompt(vspec, truncate=True)
             st = states[vspec]
+            cpu_governor.reset_throttle_window()
             with torch.no_grad():
                 for chunk_tensor in model.generate_audio_stream(st, txt, max_tokens=max_toks, copy_state=True):
                     if abort_flag["set"]:
                         break
-                    arr = chunk_tensor.detach().cpu().numpy().reshape(-1).astype(np.float32)
+                    arr = chunk_tensor.detach().cpu().numpy().reshape(-1).astype(np.float32, copy=False)
                     if arr.size == 0:
                         continue
                     raw = arr.tobytes()
                     out.write(struct.pack("<i", len(raw)) + raw)
+                    cpu_governor.throttle()
             out.write(struct.pack("<i", 0))
         except Exception:
             try:

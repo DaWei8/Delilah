@@ -7,17 +7,14 @@ Usage:
   python assistant.py --text "open firefox"    # test command handling, no mic
 """
 import os
+import shutil
 import sys
-os.environ.setdefault("QT_QPA_PLATFORM", "xcb")  # XWayland: needed for keep-above on GNOME
-for _env_k, _env_v in (
-    ("OMP_NUM_THREADS", "4"),
-    ("MKL_NUM_THREADS", "4"),
-    ("OPENBLAS_NUM_THREADS", "4"),
-    ("NUMEXPR_NUM_THREADS", "2"),
-    ("ORT_INTRA_OP_NUM_THREADS", "2"),
-    ("TOKENIZERS_PARALLELISM", "false"),
-):
-    os.environ.setdefault(_env_k, _env_v)
+if sys.platform.startswith("linux"):
+    os.environ.setdefault("QT_QPA_PLATFORM", "xcb")  # XWayland: needed for keep-above on GNOME
+import cpu_governor
+cpu_governor.configure_env(threads=2)
+# NOTE: Keep the main Qt6 UI process at normal desktop priority (nice 0) so Pill & Hub
+# animations run at full 60 FPS; only isolated background workers drop priority.
 
 # Ultra-fast (~20 ms) zero-import IPC dispatch for `--text` when delilah.service is live
 if __name__ == "__main__" and "--text" in sys.argv and "--standalone" not in sys.argv:
@@ -101,7 +98,7 @@ from agent import Agent
 from skills import Result, Skills, upcoming_summary
 from voice import play_ui
 
-IDLE_TEXT = 'Say "Delilah" or "Samson"…'
+IDLE_TEXT = "Hey Delilah or Hey Sam"
 
 # Strict allowlist of safe, reversible system commands (cannot modify/damage core data)
 SAFE_SYSTEM_CMDS = {
@@ -174,7 +171,7 @@ class Commander:
         self._tl = threading.local()  # per-command state (commands can run concurrently)
         self.timers = TimerManager(on_fire=self._on_timer_fire, on_alarm=self._on_alarm,
                                    on_alarm_end=self._on_alarm_end)
-        self.brain = Brain(status) if config.USE_LLM and config.LLM_MODEL.exists() else None
+        self.brain = Brain(self._brain_status) if config.USE_LLM and config.LLM_MODEL.exists() else None
         self.skills = Skills(
             self.timers,
             ask=self._ask,
@@ -270,7 +267,9 @@ class Commander:
         def _notif_warm_summarize(prompt: str) -> str:
             if not self.brain or self.brain.llm is None:
                 return ""
-            return self.brain.summarize(prompt, mode="summarize", cancel_ev=self.notif_coord._draft_cancel_ev)
+            return self.brain.summarize(
+                prompt, mode="summarize", cancel_ev=self.notif_coord._draft_cancel_ev, silent=True
+            )
 
         self.notif_coord = NotificationCoordinator(
             speak_fn=_notif_speak,
@@ -333,6 +332,12 @@ class Commander:
             play_cancel_reply()
 
     # ------------------------------------------------------------------ per-command helpers
+    def _brain_status(self, state: str, text: str):
+        """Route Brain loading/thinking states to the overlay ONLY during an active user command thread."""
+        cb = getattr(self._tl, "emit", None)
+        if cb is not None:
+            cb(state, text)
+
     def _emit(self, state: str, text: str):
         (getattr(self._tl, "emit", None) or self.status)(state, text)
 
@@ -360,16 +365,20 @@ class Commander:
         if not self.brain:
             return ""
         out_emit = emit or (lambda s, t: self._emit(s, t))
-        self.brain.status = out_emit
-        tok_iter = self.brain.summarize_stream(
-            prompt, mode=mode, cancel_ev=getattr(self._tl, "cancel_ev", None)
-        )
-        ans, was_spoken = speak_stream(
-            tok_iter,
-            on_text=lambda partial: out_emit("speaking", partial),
-            on_done=(self.on_followup if followup else None),
-            return_status=True,
-        )
+        prev_emit = getattr(self._tl, "emit", None)
+        self._tl.emit = out_emit
+        try:
+            tok_iter = self.brain.summarize_stream(
+                prompt, mode=mode, cancel_ev=getattr(self._tl, "cancel_ev", None)
+            )
+            ans, was_spoken = speak_stream(
+                tok_iter,
+                on_text=lambda partial: out_emit("speaking", partial),
+                on_done=(self.on_followup if followup else None),
+                return_status=True,
+            )
+        finally:
+            self._tl.emit = prev_emit
         ans = (ans or "").strip()
         if ans:
             if not was_spoken:
@@ -407,8 +416,15 @@ class Commander:
                             return
                     except OSError:
                         pass
-        subprocess.Popen([sys.executable, str(config.BASE / "hub.py")] + ([f"--page={page}"] if page else []),
-                         start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        hub_cmd = [sys.executable, str(config.BASE / "hub.py")] + ([f"--page={page}"] if page else [])
+        hub_env = os.environ.copy()
+        for _k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "ORT_INTRA_OP_NUM_THREADS"):
+            hub_env.pop(_k, None)
+        try:
+            subprocess.Popen(hub_cmd, env=hub_env, start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception as e:
+            print(f"[hub] failed to launch: {e}", flush=True)
 
     def prewarm(self):
         """Pre-warm TTS worker & local LLM concurrently on wake while the user speaks."""
@@ -498,7 +514,13 @@ class Commander:
         args = ["notify-send", "-a", "Delilah", title, body]
         if icon.exists():
             args[1:1] = ["-i", str(icon)]
-        if urgent:
+        # Never force a critical OS banner over Delilah's own Pill when the Pill is already visible
+        try:
+            import quiet as _q_mod
+            pill_up = _q_mod.pill_owns_banners()
+        except Exception:
+            pill_up = False
+        if urgent and not pill_up:
             args[1:1] = ["-u", "critical"]
         subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -1061,7 +1083,6 @@ class Commander:
         if not (live or conversation.starts_conversation(cmd)):
             return False
         self._tl.route = "chat"
-        self.brain.status = emit
         system, messages = self.chat.begin_turn(cmd, conversation.turn_kind(cmd, live))
         play_ui("thinking")
         emit("thinking", self._loading("thinking"))
@@ -1651,22 +1672,48 @@ def _self_phrases() -> list[str]:
     ]
 
 
-def _is_self_echo(cmd: str) -> bool:
+_ECHO_NUM_WORDS = {
+    "zero": "0", "one": "1", "two": "2", "three": "3", "four": "4",
+    "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9",
+    "ten": "10", "eleven": "11", "twelve": "12", "thirteen": "13",
+    "fourteen": "14", "fifteen": "15", "sixteen": "16", "seventeen": "17",
+    "eighteen": "18", "nineteen": "19", "twenty": "20", "thirty": "30",
+    "forty": "40", "fifty": "50",
+}
+
+
+def _norm_echo_text(s: str) -> str:
+    """Normalize text for speaker-echo comparison (handles '6 p.m.' / 'six pm' / '6 PM')."""
+    t = (s or "").lower()
+    t = re.sub(r"\bp\.?\s*m\.?\b", "pm", t)
+    t = re.sub(r"\ba\.?\s*m\.?\b", "am", t)
+    t = re.sub(r"\bo'?clock\b", "oclock", t)
+    t = re.sub(r"[^a-z0-9 ]", " ", t)
+    words = [_ECHO_NUM_WORDS.get(w, w) for w in t.split()]
+    return " ".join(words)
+
+
+def _is_self_echo(cmd: str, heard_at: float | None = None) -> bool:
     c = re.sub(r"\s+", " ", cmd.lower().strip("?.! "))
-    if len(c) < 4:
+    if len(c) < 3:
         return False
     if any(fuzz.ratio(c, p) >= 78 for p in _self_phrases()):
         return True
     # Anything that is mostly a piece of what Delilah said in the last few seconds is her own
     # voice leaking back through the speakers (stops reply -> hears reply -> replies loops).
-    now = time.time()
-    c_norm = re.sub(r"[^a-z0-9 ]", "", c).strip()
-    window = float(getattr(config, "SELF_ECHO_WINDOW_SEC", 15.0))
-    recent = " ".join(re.sub(r"[^a-z0-9 ]", "", t.lower()).strip()
-                      for ts, t in list(RECENT_SPOKEN) if (now - ts) <= window)
-    if len(c_norm) >= 5 and recent and len(c_norm) <= len(recent) + 10:
-        thr = 84 if len(c_norm.split()) <= 6 else 80   # long echoes come back more garbled
-        if fuzz.partial_ratio(c_norm, recent) >= thr:
+    ref_t = float(heard_at) if heard_at is not None else time.time()
+    c_norm = _norm_echo_text(c)
+    window = max(20.0, float(getattr(config, "SELF_ECHO_WINDOW_SEC", 15.0)))
+    recent = " ".join(
+        _norm_echo_text(t) for ts, t in list(RECENT_SPOKEN) if -2.0 <= (ref_t - ts) <= window
+    ).strip()
+    if len(c_norm) >= 3 and recent and len(c_norm) <= len(recent) + 12:
+        # Short 1-2 word fragments (e.g. "6 p.m." -> "6 pm") must match a contiguous substring
+        # or high-threshold partial ratio so real short commands aren't suppressed.
+        if f" {c_norm} " in f" {recent} ":
+            return True
+        thr = 88 if len(c_norm) < 6 else (84 if len(c_norm.split()) <= 6 else 80)
+        if len(c_norm) >= 4 and fuzz.partial_ratio(c_norm, recent) >= thr:
             return True
     return False
 
@@ -1675,11 +1722,13 @@ def _is_reply_echo(cmd: str, last_reply: str) -> bool:
     """True if a barge-in transcript closely matches what Delilah was just saying."""
     if not cmd or not last_reply:
         return False
-    c = re.sub(r"[^a-z0-9 ]", "", cmd.lower()).strip()
-    r = re.sub(r"[^a-z0-9 ]", "", last_reply.lower()).strip()
-    if len(c) < 5 or len(r) < 5:
+    c = _norm_echo_text(cmd)
+    r = _norm_echo_text(last_reply)
+    if len(c) < 3 or len(r) < 3:
         return False
-    return fuzz.partial_ratio(c, r) >= 78
+    if f" {c} " in f" {r} ":
+        return True
+    return len(c) >= 4 and fuzz.partial_ratio(c, r) >= 78
 
 
 _BARGE_STOP_RE = re.compile(
@@ -1856,7 +1905,7 @@ class Listener(threading.Thread):
     def _cb(self, data, frames, t, st):
         self._last_audio_ts = time.time()
         raw = bytes(data)
-        if not is_speaking():
+        if self.capturing and not is_speaking():
             update_levels_from_pcm(raw)
         try:
             self.q.put_nowait(raw)
@@ -2124,7 +2173,7 @@ class Listener(threading.Thread):
                 parts.append(tail)
             cmd = " ".join(parts).strip()
         cmd = strip_wake(cmd)
-        if _is_self_echo(cmd):
+        if _is_self_echo(cmd, heard_at=start):
             print(f"[echo-guard] Ignored self-phrase: {cmd!r}", flush=True)
             return ""
         return cmd
@@ -2225,6 +2274,9 @@ class Listener(threading.Thread):
             mem_governor.trim_heap()
         except Exception:
             pass
+        import meetings as _meetings_mod
+        import memos as _memos_mod
+        from voice import time_since_playback_end
         barge_vad = vad.SileroStream()
         barge_preroll: deque[bytes] = deque(maxlen=10)  # ~320 ms pre-roll so interrupted first word stays intact
         barge_streak = 0
@@ -2290,6 +2342,10 @@ class Listener(threading.Thread):
             return {"text": partial_seen, "result": [{"word": partial_seen, "conf": 0.50}]}
 
         def _handle_wake_result(res: dict):
+            if _meetings_mod.recording() or _memos_mod.recording():
+                wake.Reset()
+                self._drain()
+                return
             text = res.get("text", "")
             if not text or text == "[unk]":
                 return
@@ -2357,8 +2413,14 @@ class Listener(threading.Thread):
                 time.sleep(0.1)
                 continue
 
+            if _meetings_mod.recording():
+                self._followup_until = 0.0
+                if self.dictating:
+                    self.dictating = False
+                    self._dictation_stack.clear()
+
             # Continuous hands-free dictation mode
-            if not self.paused and self.dictating and not is_speaking():
+            if not self.paused and self.dictating and not _meetings_mod.recording() and not is_speaking():
                 with self._capture_lock:
                     self.status("listening", "Dictating… (say 'never mind' or 'stop dictation')")
                     self._drain()
@@ -2400,20 +2462,35 @@ class Listener(threading.Thread):
                 self._drain()
                 continue
 
-            # 8-second follow-up window: wait until Delilah finishes speaking (echo guard)
-            if not self.paused and not is_speaking() and time.time() < self._followup_until:
+            # 8-second follow-up window: wait until Delilah finishes speaking + hardware DAC reverb tail
+            if (
+                not self.paused
+                and not _memos_mod.recording()
+                and not _meetings_mod.recording()
+                and not is_speaking()
+                and time.time() < self._followup_until
+            ):
+                since_end = time_since_playback_end()
+                if since_end < 0.55:
+                    time.sleep(max(0.05, 0.55 - since_end))
+                    self._drain()
+                    continue
                 rem = max(1.0, self._followup_until - time.time())
                 self._followup_until = 0.0
                 with self._capture_lock:
                     self._drain()
                     cmd = self._capture_command(timeout_sec=rem)
                 if cmd:
-                    p = decisions.for_me(cmd, self.cmd.last_reply)
-                    if p is not None and p < config.KEV_FOR_ME_MIN:
-                        print(f"[kev] ignored background speech (p={p:.2f}): {cmd}", flush=True)
+                    if _is_reply_echo(cmd, self.cmd.last_reply) or _is_self_echo(cmd):
+                        print(f"[echo] ignored follow-up speaker echo: {cmd!r}", flush=True)
                         self.status("idle", IDLE_TEXT)
                     else:
-                        self.cmd.handle_voice(cmd)
+                        p = decisions.for_me(cmd, self.cmd.last_reply)
+                        if p is not None and p < config.KEV_FOR_ME_MIN:
+                            print(f"[kev] ignored background speech (p={p:.2f}): {cmd}", flush=True)
+                            self.status("idle", IDLE_TEXT)
+                        else:
+                            self.cmd.handle_voice(cmd)
                 wake.Reset()
                 self._drain()
                 continue
@@ -2432,10 +2509,14 @@ class Listener(threading.Thread):
                         time.sleep(2.0)
                 continue
 
-            if self._mic_busy.is_set():
+            if self._mic_busy.is_set() or _memos_mod.recording() or _meetings_mod.recording():
                 barge_streak = 0
                 barge_preroll.clear()
                 vad_hangover = 0
+                wake_partial_seen = ""
+                wake_ring.clear()
+                idle_preroll.clear()
+                wake.Reset()
                 continue
             if self.paused:
                 # VAD gate while paused too (0% Vosk CPU in silence)
@@ -2557,10 +2638,11 @@ class Listener(threading.Thread):
                 vad_hangover = 0
                 idle_vad.reset()
             else:
-                part_words = json.loads(wake.PartialResult()).get("partial", "").split()
-                heard_name = config.called_name(" ".join(part_words))
-                if heard_name:
-                    wake_partial_seen = heard_name
+                if not wake_partial_seen and (vad_hangover % 4 == 0):
+                    part_words = json.loads(wake.PartialResult()).get("partial", "").split()
+                    heard_name = config.called_name(" ".join(part_words))
+                    if heard_name:
+                        wake_partial_seen = heard_name
                 if vad_hangover == 0:
                     res = json.loads(wake.FinalResult())
                     wake.Reset()
@@ -2896,6 +2978,7 @@ def main_gui():
         ov.paused = p
         listener.paused = p
         status("paused", "Paused") if p else status("idle", IDLE_TEXT)
+        threading.Thread(target=__import__("quiet").sync_banners, daemon=True).start()
 
     bus.pause_sig.connect(on_pause)
     bus.quit_sig.connect(lambda: QTimer.singleShot(500, app.quit))
@@ -2944,6 +3027,7 @@ def main_gui():
         else:
             floating_av.hide()
         ov.update()
+        threading.Thread(target=__import__("quiet").sync_banners, daemon=True).start()
 
     try:
         if _av_mode_file.exists():
@@ -3040,12 +3124,17 @@ def main_gui():
     _clip_sync()
 
     def _on_clip_action(kind: str):
+        txt = (_clip_guard.get("last") or read_clipboard(2500) or app.clipboard().text() or "").strip()
         if kind == "summarize":
             commander.handle("summarize my clipboard")
         elif kind == "explain":
             commander.handle("explain my clipboard")
+        elif kind == "open_url" and txt:
+            subprocess.Popen(["xdg-open", txt], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            bus.sig.emit("done", "Opened link in browser.")
+        elif kind == "convert_money" and txt:
+            commander.handle(f"convert {txt} to naira")
         elif kind == "read_aloud":
-            txt = (_clip_guard.get("last") or read_clipboard(2500) or app.clipboard().text() or "").strip()
             if txt:
                 bus.sig.emit("speaking", txt[:90])
                 threading.Thread(target=lambda: speak_async(txt[:2500], interrupt=True), daemon=True).start()
@@ -3116,6 +3205,9 @@ def main_gui():
         ov.set_timer_info(active_timer_info(time.time()))))
     def _on_media_action(act: str):
         import media as _media
+        if act in ("vol_up", "vol_down"):
+            commander.skills.volume("up" if act == "vol_up" else "down")
+            return
         if act == "source":
             # bring the app / browser window that is playing to the front
             mi = getattr(ov, "_media_info", None) or {}
@@ -3268,6 +3360,8 @@ def main_gui():
         elif wkey == "money":
             if akey == "hub":
                 commander._open_hub("money")
+            elif akey == "goal_check":
+                commander.handle("have I met my financial goals for the week")
             elif akey == "ask":
                 commander.handle("how much have I spent today and this month")
             elif akey == "sync":
@@ -3311,7 +3405,46 @@ def main_gui():
             elif akey == "toggle_mic":
                 ov._toggle_pause()
 
+    def _on_shelf_zone_dropped(items: list, zone: str):
+        if not items or zone == "shelf":
+            return
+        first = items[0]
+        kind, val = first.get("kind", ""), first.get("value", "")
+        if zone == "reader" and kind == "path":
+            commander.skills.open_book_in_reader(val)
+        elif zone == "reader" and kind == "text":
+            threading.Thread(target=lambda: speak_async(val[:2500], interrupt=True), daemon=True).start()
+        elif zone == "vision" and kind == "path":
+            commander.handle(f"describe the image {val}")
+        elif zone == "read_aloud":
+            if kind == "text":
+                threading.Thread(target=lambda: speak_async(val[:2500], interrupt=True), daemon=True).start()
+            elif kind == "path":
+                commander.handle(f"read aloud {val}")
+        elif zone == "summarize":
+            commander.handle(f"summarize {val}")
+
+    def _on_orb_tapped():
+        if is_speaking():
+            stop_speaking(clear_queue=True)
+            bus.sig.emit("idle", IDLE_TEXT)
+        else:
+            listener.trigger_push_to_talk()
+
+    def _on_timer_adjust(tid: int, delta_sec: int):
+        try:
+            if commander.timers.adjust(tid, int(delta_sec)):
+                ov.set_timer_info(active_timer_info(time.time()))
+        except Exception:
+            pass
+
     ov.shelf_dropped.connect(_on_shelf_dropped)
+    ov.shelf_zone_dropped.connect(_on_shelf_zone_dropped)
+    ov.orb_tapped.connect(_on_orb_tapped)
+    ov.reply_replay_requested.connect(
+        lambda txt: threading.Thread(target=lambda: speak_async(txt[:2500], interrupt=True), daemon=True).start()
+    )
+    ov.timer_adjust_requested.connect(_on_timer_adjust)
     ov.widget_action.connect(_on_widget_action)
 
     def _handle_fast_widget_voice(w_act: str) -> str:
@@ -3366,6 +3499,8 @@ def main_gui():
                 ov.set_tucked(False, auto=True)
             ov._switch_view("assistant")
             listener.trigger_push_to_talk()
+        elif act == "cmd_bar":
+            ov.toggle_command_bar(True)
         elif act == "clip":
             bus.smart_sig.emit("clip", clip_ring.snapshot(), True)
         elif act == "lens":
@@ -3379,6 +3514,17 @@ def main_gui():
         pass
 
     def _on_notif_quick(act: str, info: dict):
+        if act == "open_source":
+            if info.get("kind") == "money":
+                commander._open_hub("money")
+                return
+            def _do_open():
+                import notifications as _n_mod
+                ok, target = _n_mod.open_notification_source(info, open_hub_fn=commander._open_hub)
+                if ok and ov.tucked is False and not ov._notif_offer:
+                    bus.sig.emit("idle", IDLE_TEXT)
+            threading.Thread(target=_do_open, daemon=True).start()
+            return
         if act == "money":
             commander._open_hub("money")
             return
@@ -3626,7 +3772,16 @@ def main_gui():
 
     # meeting notes: offers when a meeting starts, live captions on the pill, notes when it ends
     import meetings as _meetings
-    commander.skills.meeting_cb = bus.rec_sig.emit
+
+    def _on_meeting_state_push(info):
+        if isinstance(info, dict) and info.get("state") == "recording":
+            listener._followup_until = 0.0
+            listener.dictating = False
+            if listener.capturing:
+                listener.abort_ev.set()
+        bus.rec_sig.emit(info)
+
+    commander.skills.meeting_cb = _on_meeting_state_push
     _offer = {}
 
     def _meeting_done(mid: int):
@@ -3707,6 +3862,28 @@ def main_gui():
 
     import power as _power
 
+    def _deliver_weekly_goal_reminder(force: bool = False):
+        try:
+            rem = _finance.check_weekly_goal_reminder(force=force)
+            if not rem or not rem.get("title"):
+                return
+            commander._notify(rem["title"], rem["body"])
+            bus.notif_sig.emit({
+                "id": f"goal:{rem['slot']}",
+                "kind": "money",
+                "app": "Financial Goals",
+                "sender": rem["title"],
+                "body": rem["body"],
+                "urgency": "important",
+                "url": "",
+            })
+            if rem.get("spoken") and not ov.paused:
+                import quiet as _q
+                if force or not _q.should_hold("normal"):
+                    queue_speak(rem["spoken"], priority=3)
+        except Exception as e:
+            print(f"[money] weekly goal reminder: {e}", flush=True)
+
     def _money_loop():
         first = not store.get_setting("fin_last_sync", "")
         while True:
@@ -3734,6 +3911,7 @@ def main_gui():
                         with store.db() as con:
                             con.execute("UPDATE fin_subs SET reminded_for=? WHERE id=?",
                                         (round(sub["next_due"]) + (dl == 0), sub["id"]))
+                _deliver_weekly_goal_reminder()
             except Exception as e:
                 print(f"[money] sync: {e}", flush=True)
             _money_kick.wait(1800 if _power.defer_heavy() else 600)
@@ -3906,6 +4084,7 @@ def main_gui():
                 last_slow = now_t
                 try:
                     bus.smart_sig.emit("money", smart_widgets.money_pulse_snapshot(), False)
+                    _deliver_weekly_goal_reminder()
                     if not book_player._ctrl or not book_player._ctrl.playing:
                         bus.smart_sig.emit("reader", book_player.snapshot(), False)
                 except Exception:
@@ -3943,6 +4122,10 @@ def main_gui():
                     final_reply["text"] = tx
                 bus.sig.emit(st, tx)
 
+            if cmd_txt == "__refresh_money_pulse__":
+                bus.smart_sig.emit("money", smart_widgets.money_pulse_snapshot(), False)
+                _deliver_weekly_goal_reminder()
+                return {"ok": True, "reply": "Refreshed.", "events": []}
             if cmd_txt:
                 import voice as _vm
                 if not do_speak:
@@ -4041,8 +4224,23 @@ def main_gui():
     cd_timer.start(1000)
     _apply_avatar_mode(getattr(config, "AVATAR_MODE", "both"))
     ov.show()
+    import atexit
+    import quiet as _quiet_mod
+    _quiet_mod.pill_active_fn = lambda: ov.isVisible() and not ov.paused
+    atexit.register(_quiet_mod.release_banners)
+    app.aboutToQuit.connect(_quiet_mod.release_banners)
+    threading.Thread(target=_quiet_mod.sync_banners, daemon=True).start()
     listener.start()
-    signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+    def _on_sigterm(_signum, _frame):
+        try:
+            _quiet_mod.release_banners()
+        finally:
+            os._exit(0)
+
+    signal.signal(signal.SIGINT, _on_sigterm)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _on_sigterm)
     sys.exit(app.exec())
 
 

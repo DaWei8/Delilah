@@ -169,6 +169,22 @@ class TimerManager:
             return con.execute("UPDATE timers SET status='pending', fire_at=? + paused_left, anchor=? + paused_left "
                                "WHERE id=? AND status='paused'", (time.time(), time.time(), timer_id)).rowcount > 0
 
+    def adjust(self, timer_id: int, delta_sec: int) -> bool:
+        """Add or subtract seconds on an active/paused timer (floor 10s)."""
+        now = time.time()
+        with self._lock, _con() as con:
+            row = con.execute("SELECT status, fire_at, paused_left FROM timers WHERE id=?", (timer_id,)).fetchone()
+            if not row:
+                return False
+            st, fire_at, paused_left = row[0], float(row[1] or 0), float(row[2] or 0)
+            if st == "paused":
+                new_left = max(10.0, paused_left + delta_sec)
+                return con.execute("UPDATE timers SET paused_left=? WHERE id=?", (new_left, timer_id)).rowcount > 0
+            if st == "pending":
+                new_fire = max(now + 10.0, fire_at + delta_sec)
+                return con.execute("UPDATE timers SET fire_at=?, anchor=? WHERE id=?", (new_fire, new_fire, timer_id)).rowcount > 0
+        return False
+
     def cancel_matching(self, kind: str | None = None, text: str = "", when: dt.datetime | None = None):
         """Cancel the best-matching pending item(s). Returns list of cancelled rows."""
         from rapidfuzz import fuzz

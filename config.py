@@ -88,7 +88,7 @@ MEETING_SPEAKER_ID = True      # separate speakers by voice & vocal range locall
 VOSK_MODEL = MODELS / "vosk-model-small-en-us-0.15"   # wake word + cancel
 WHISPER_DIR = MODELS / "whisper"
 WHISPER_MODEL = "base.en"      # "small.en" = better with accents, ~2x slower
-WHISPER_THREADS = 4
+WHISPER_THREADS = 2             # 2 compute threads + PASSIVE OpenMP = fast STT at <=25% of an 8-core CPU
 WHISPER_RECHECK_MODEL = "small.en"   # re-hears commands the fast model wasn't sure of ("" = off)
 WHISPER_RECHECK_BELOW = -0.30        # confidence (avg log-prob) below which a command is re-checked
 
@@ -150,7 +150,7 @@ MATCH_THRESHOLD = 80        # 0-100. Fuzzy app-name match strictness
 
 USE_LLM = True              # False = no LLM, fuzzy matching only (~200 MB RAM total)
 LLM_MODEL = MODELS / "qwen2.5-1.5b-instruct-q4_k_m.gguf"
-LLM_THREADS = max(1, min(4, (os.cpu_count() or 4) // 2))  # 4 physical cores for snappy summaries; leaves 4 threads for TTS/UI
+LLM_THREADS = 2                 # 2 compute threads + PASSIVE OpenMP = snappy replies at <=25% of an 8-core CPU
 LLM_IDLE_UNLOAD_SEC = 900   # keep Qwen warm in RAM for 15 min of active use before unloading
 VISION_MODEL = MODELS / "vision" / "SmolVLM-500M-Instruct-Q8_0.gguf"
 VISION_MMPROJ = MODELS / "vision" / "mmproj-SmolVLM-500M-Instruct-Q8_0.gguf"
@@ -162,7 +162,7 @@ USE_KEV = False             # A second small model that double-checks which tool
 KEV_MODEL = "jaredpalmer/kev-0.8b@v1.0"
 KEV_PORT = 8009
 KEV_DTYPE = "bf16"          # bf16 ~1.7 GB RAM, ~2-5 s/decision; fp32 ~5 GB RAM, ~1-3 s
-KEV_THREADS = 8
+KEV_THREADS = 1
 KEV_TIMEOUT_SEC = 8         # give up and fall back after this long
 KEV_DECISIONS = ["route", "yes_no"]  # which decisions use Kev: route, yes_no, for_me, risky
 # Calibrated on Delilah's own test set (Kev-0.8B, 2026-12-01): every wrong route had confidence <= 0.34.
@@ -269,10 +269,10 @@ CONFIRM_REPLIES = ["Done.", "All set.", "Got it.", "Sorted."]
 THEME = "blue"              # Hub & Delilah theme: blue, green, black, white, cyan, violet, amber
 AVATAR_MODE = "both"        # "both" | "floating" | "pill" | "orb"
 AVATAR_SYNC_OFFSET_MS = 60  # lip-sync latency compensation: raise if lips move before the voice, lower if after
-PILL_COLOR = "#0a011c"      # the pill's body colour (very dark purple)
+PILL_COLOR = "#000000"      # the pill's body colour (pure black)
 START_TUCKED = False        # start as a small dot instead of the full pill
 AUTO_EXPAND_ON_WAKE = True  # open the pill when the wake word is heard
-AUTO_TUCK_AFTER_SEC = 4     # tuck back after this long idle (0 = never)
+AUTO_TUCK_AFTER_SEC = 3     # tuck back after this long idle (0 = never)
 
 # =============================================================================
 # Proactive Monitors (Task Manager & Notifications)
@@ -282,6 +282,7 @@ SYSTEM_ALERT_CPU_PCT = 60.0     # sustained app CPU % to trigger an alert
 SYSTEM_ALERT_MEM_PCT = 28.0     # single app RAM % (+450 MB spike) to trigger an alert
 READ_NOTIFICATIONS = True       # read incoming desktop notifications aloud
 NOTIFICATION_MODE = "read_only" # "read_only" | "only_read_urgent" | "answer_very_urgent" | "answer_urgent" | "read_and_respond" | "answer_all" | "ignore_all"
+PILL_REPLACES_OS_BANNERS = True # show incoming notifications on Delilah's pill only (suppress duplicate desktop pop-up banners while running; restored on pause/exit)
 WORK_TRACKER = True             # track active apps/tasks & time spent today
 WORK_BREAK_REMINDERS = True     # suggest a break after sustained work
 WORK_BREAK_MIN = 60             # continuous active minutes before suggesting a break

@@ -156,7 +156,9 @@ def inbox_dir() -> Path:
                 dl = subprocess.run(["xdg-user-dir", "DOWNLOAD"], capture_output=True, text=True, timeout=3).stdout.strip()
             except Exception:
                 dl = ""
-        d = Path(dl or Path.home() / "Downloads") / "From iPhone"
+        base_dl = Path(dl or Path.home() / "Downloads")
+        legacy = base_dl / "From iPhone"
+        d = legacy if legacy.exists() else (base_dl / "From Phone")
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -166,7 +168,7 @@ def _safe_name(name: str, ctype: str = "") -> str:
     name = re.sub(r"[\x00-\x1f<>:\"|?*]", "_", name)[:150]
     if not name:
         ext = mimetypes.guess_extension((ctype or "").split(";")[0].strip()) or ""
-        name = time.strftime("iPhone %Y-%m-%d %H.%M.%S") + ext
+        name = time.strftime("Phone %Y-%m-%d %H.%M.%S") + ext
     return name
 
 
@@ -328,13 +330,31 @@ def _place_phrase(place: str) -> str:
 
 
 # ---------------------------------------------------------------------------------------------- who's connected
+def _default_phone_name(ua: str) -> str:
+    """Friendly device name inferred from User-Agent when no custom name was given."""
+    u = ua or ""
+    low = u.lower()
+    if "ipad" in low:
+        return "iPad"
+    if "android" in low:
+        m = re.search(r"Android[^;)]*;\s*([^;)]+?)(?:\s+Build/|\))", u, re.I)
+        model = (m.group(1).strip() if m else "")
+        if model and model.lower() not in ("k", "wv", "mobile"):
+            return model[:40]
+        return "Android Phone"
+    if "iphone" in low or "darwin" in low or "cfnetwork" in low:
+        return "iPhone"
+    return "Phone"
+
+
 def _kind(ua: str) -> str:
-    """What sort of client from its User-Agent: the phone page in Safari, or a Siri/Shortcuts request."""
+    """What sort of client from its User-Agent: the phone page in Safari/Chrome, or a Shortcut request."""
     u = ua.lower()
     dev = "iPad" if "ipad" in u else "iPhone" if ("iphone" in u or "darwin" in u or "cfnetwork" in u) else \
         "Android phone" if "android" in u else "Mac" if "macintosh" in u else "Computer" if u else "Device"
     how = "Siri & Shortcuts" if ("shortcuts" in u or ("cfnetwork" in u and "safari" not in u)) else \
-        "Phone page" if ("safari" in u or "mozilla" in u) else "App"
+        "Android Shortcut" if ("okhttp" in u or "http-shortcuts" in u or "tasker" in u) else \
+        "Phone page" if ("safari" in u or "mozilla" in u or "chrome" in u) else "App"
     return f"{dev} · {how}"
 
 
@@ -615,10 +635,11 @@ class _Handler(BaseHTTPRequestHandler):
             _fails[ip] = recent + [now]
             time.sleep(0.8)
             return self._send(403, {"ok": False, "error": "That code didn't work. Check the code in Hub › Settings › "
-                                                          "Your iPhone; it changes every 10 minutes."})
+                                                          "Your Phone; it changes every 10 minutes."})
         _fails.pop(ip, None)
-        _seen(ip, self.headers.get("User-Agent") or "", "/pair-code")
-        tok = pair(str(body.get("name") or "iPhone")[:40], ip, self.headers.get("User-Agent") or "")
+        ua = self.headers.get("User-Agent") or ""
+        _seen(ip, ua, "/pair-code")
+        tok = pair(str(body.get("name") or _default_phone_name(ua))[:40], ip, ua)
         print(f"[phone] a phone signed in with the code from {ip}", flush=True)
         return self._send(200, {"ok": True, "token": tok})
 
@@ -643,12 +664,13 @@ class _Handler(BaseHTTPRequestHandler):
         given = (re.search(r"[#&?]key=([^&#\s]+)", txt) or [None, ""])[1]
         if not given or not hmac.compare_digest(unquote(given).encode(), key().encode()):
             _fails[ip] = recent + [now]
-            return self._send(403, {"ok": False, "error": "That code is old. Open Hub › Settings › Your iPhone "
+            return self._send(403, {"ok": False, "error": "That code is old. Open Hub › Settings › Your Phone "
                                                           "and photograph the code shown there now."})
         _fails.pop(ip, None)
-        _seen(ip, self.headers.get("User-Agent") or "", "/pair-scan")
-        name = unquote(self._query().get("name") or "") or "iPhone"
-        tok = pair(name[:40], ip, self.headers.get("User-Agent") or "")
+        ua = self.headers.get("User-Agent") or ""
+        _seen(ip, ua, "/pair-scan")
+        name = unquote(self._query().get("name") or "") or _default_phone_name(ua)
+        tok = pair(name[:40], ip, ua)
         return self._send(200, {"ok": True, "token": tok})
 
     def _upload(self):

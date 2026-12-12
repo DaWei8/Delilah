@@ -7,13 +7,14 @@
 """
 import math
 import random
+import re
 import shutil
 import subprocess
 import time
 
 from PyQt6.QtCore import QEvent, Qt, QTimer, QPoint, QPointF, QRect, QRectF, pyqtSignal
 from PyQt6.QtGui import (
-    QAction, QBrush, QColor, QConicalGradient, QFont, QFontMetrics, QFontMetricsF, QIcon, QImage,
+    QAction, QBrush, QColor, QConicalGradient, QCursor, QFont, QFontMetrics, QFontMetricsF, QIcon, QImage,
     QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient,
 )
 from PyQt6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
@@ -203,7 +204,7 @@ class _WidgetTile(QWidget):
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(bcol)
                 p.drawEllipse(bc)
-                p.setPen(QPen(QColor("#0a011c"), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                p.setPen(QPen(QColor("#000000"), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
                 p.drawLine(QPointF(cx - 3.3, cy + 0.3), QPointF(cx - 0.8, cy + 2.8))
                 p.drawLine(QPointF(cx - 0.8, cy + 2.8), QPointF(cx + 3.6, cy - 2.4))
             else:
@@ -221,7 +222,7 @@ def _menu(parent) -> QMenu:
     m.setWindowFlags(m.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
     m.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
     m.setStyleSheet(f"""
-        QMenu {{ background: rgba(10, 1, 28, 252); border: 1px solid rgba(255,255,255,24);
+        QMenu {{ background: rgba(0, 0, 0, 254); border: 1px solid rgba(255,255,255,24);
                  border-radius: 14px; padding: 6px; color: {_MENU_INK}; font-size: 13px; }}
         QMenu::item {{ padding: 8px 28px 8px 10px; border-radius: 9px; background: transparent; }}
         QMenu::item:selected {{ background: rgba(255,255,255,20); }}
@@ -262,7 +263,7 @@ def _draw_icon_text(
 
 THEME_ORB_IDLE = {
     "blue": "#38bdf8", "green": "#34d399", "black": "#38bdf8",
-    "white": "#60a5fa", "cyan": "#22d3ee", "violet": "#a397ff", "amber": "#fbbf24",
+    "white": "#6d5efc", "cyan": "#22d3ee", "violet": "#a397ff", "amber": "#fbbf24",
 }
 COLORS = {
     "idle":      THEME_ORB_IDLE.get(getattr(config, "THEME", "blue"), "#38bdf8"),
@@ -284,9 +285,9 @@ MASK_MARGIN = 12   # px around the card that still takes the mouse (covers the s
 MIN_W, MAX_W = 310, 428
 MIN_H, MAX_H = 84, 430
 FULL_Y = 14
-TUCK_W, TUCK_H = 68, 7
-TUCK_Y = 4
-TUCK_WIN_W, TUCK_WIN_H = 92, 22
+TUCK_W, TUCK_H = 68, 8
+TUCK_Y = 7
+TUCK_WIN_W, TUCK_WIN_H = 116, 34
 
 ANIM_OPEN_STEP = 0.13
 ANIM_CLOSE_STEP = 0.17
@@ -438,6 +439,10 @@ class Overlay(QWidget):
     inbox_action = pyqtSignal(str, object)   # ("open", gmail_url) | ("hub", None)
     widget_action = pyqtSignal(str, str, object)  # (widget_key, action_key, payload)
     shelf_dropped = pyqtSignal(list)         # [{"kind": "path"|"text", "value": str}]
+    orb_tapped = pyqtSignal()                # tap-the-orb to talk or barge-in
+    reply_replay_requested = pyqtSignal(str) # one-click replay spoken answer
+    timer_adjust_requested = pyqtSignal(int, int)  # (timer_id, delta_seconds)
+    shelf_zone_dropped = pyqtSignal(list, str)     # (items, zone_key: "shelf"|"reader"|"vision"|"read_aloud"|"summarize")
 
     def __init__(self):
         super().__init__(None, Qt.WindowType.FramelessWindowHint
@@ -532,6 +537,22 @@ class Overlay(QWidget):
         self._hit_more_views = None
         self._smart_btns: list[tuple[QRectF, str, str, object]] = []
         self._shelf_drag_over = False
+        self._drag_zone = "shelf"
+        self._drag_kind = "file"
+        self._peek_mode = False
+        self._cursor_pos = QPointF(-1.0, -1.0)
+        self._pressed = False
+        self._hit_orb = None
+        self._reply_btns = []
+        self._clip_raw = ""
+        self._clip_kind = "text"
+        self._scroll_y = 0.0
+        self._peek_timer = QTimer(self)
+        self._peek_timer.setSingleShot(True)
+        self._peek_timer.timeout.connect(self._enter_peek)
+        self._peek_leave_timer = QTimer(self)
+        self._peek_leave_timer.setSingleShot(True)
+        self._peek_leave_timer.timeout.connect(self._exit_peek)
         self._clip_ring: dict = {"count": 0, "items": [], "latest": None}
         self._shelf_info: dict = {"count": 0, "items": []}
         self._reader_info: dict = {
@@ -564,12 +585,19 @@ class Overlay(QWidget):
 
         self._cur_w, self._target_w = float(MIN_W), float(MIN_W)
         self._cur_h, self._target_h = float(MIN_H), float(MIN_H)
-        # Nocturne motion: springs for size + the dock's sliding indicator, fade-rise between views
-        self._sw = ds.Spring(MIN_W, 330.0, 33.0)
-        self._sh = ds.Spring(MIN_H, 330.0, 33.0)
-        self._dock_x = ds.Spring(0.0, 420.0, 36.0)
-        self._dock_w = ds.Spring(0.0, 420.0, 36.0)
+        # Nocturne motion: critically-damped physical springs (zeta ~ 1.0) for silky, interruptible motion
+        self._sw = ds.Spring(MIN_W, 380.0, 39.0)
+        self._sh = ds.Spring(MIN_H, 380.0, 39.0)
+        self._open_s = ds.Spring(0.0 if config.START_TUCKED else 1.0, 320.0, 35.8)
+        self._press_s = ds.Spring(1.0, 560.0, 46.0)
+        self._dock_x = ds.Spring(0.0, 440.0, 41.5)
+        self._dock_w = ds.Spring(0.0, 440.0, 41.5)
         self._dock_ready = False
+        self._hover_k = 0.0
+        self._spot_pos = QPointF(-1.0, -1.0)
+        _init_c = QColor(COLORS.get(self.state, "#6d5efc"))
+        self._col_rgb = [float(_init_c.red()), float(_init_c.green()), float(_init_c.blue())]
+        self._frame_dt = 0.016
         self._last_tick = time.monotonic()
         self._painted_view = None
         self._view_t0 = 0.0
@@ -617,7 +645,11 @@ class Overlay(QWidget):
     def _on_auto_tuck(self):
         if self._running_tasks or self._show_drawer or self._hovered:
             return
+        if QApplication.activePopupWidget() is not None:
+            self.tuck_timer.start(1500)
+            return
         self._clip_offer = ""
+        self._peek_mode = False
         # Keep _draft_queue intact so hovering the pill reveals the draft & buttons again
         self.set_tucked(True)
 
@@ -647,17 +679,31 @@ class Overlay(QWidget):
         return
 
     def offer_clipboard(self, text_copied: str):
-        """Show a non-intrusive opt-in pill when text is copied (never auto-runs LLM)."""
+        """Show a non-intrusive opt-in pill with context-aware chips when text is copied."""
         if not getattr(config, "SMART_CLIPBOARD_PILL", True) or self.paused:
             return
         if self.state in ACTIVE or self._running_tasks:
             return
-        prev = " ".join((text_copied or "").split())[:44]
-        if len((text_copied or "").strip()) > 44:
+        raw = (text_copied or "").strip()
+        prev = " ".join(raw.split())[:44]
+        if len(raw) > 44:
             prev += "…"
         if not prev:
             return
+        low = raw.lower()
+        if re.match(r"^https?://\S+$", raw, re.I):
+            self._clip_kind = "url"
+        elif re.search(r"(?:traceback|exception|error:|syntaxerror|typeerror|def |class |import |\{.*\}|=>|;\n)", low):
+            self._clip_kind = "code"
+        elif re.match(r"^(?:₦|ngn|\$|usd|€|eur|£|gbp)\s*[\d,]+(?:\.\d+)?$", raw, re.I):
+            self._clip_kind = "money"
+        elif len(raw) <= 80 and "\n" not in raw and len(raw.split()) <= 10:
+            self._clip_kind = "title"
+        else:
+            self._clip_kind = "text"
+        self._clip_raw = raw
         self._clip_offer = prev
+        self._peek_mode = False
         self._show_drawer = False
         self.state = "idle"
         self.text = f"Copied: “{prev}”"
@@ -1151,8 +1197,8 @@ class Overlay(QWidget):
             self._show_drawer = False
         self.tuck_timer.stop()
         self._measure_target_size()
-        if self.anim.interval() != 33:
-            self.anim.setInterval(33)
+        if self.anim.interval() != 16:
+            self.anim.setInterval(16)
         self.update()
 
     @staticmethod
@@ -1182,7 +1228,61 @@ class Overlay(QWidget):
         return (ds.PAD_X - 2) + tabs + 6 + (30 if self._pinned_view else 0) + (0 if self._memo_info else 30) \
             + 30 + hub_w + ds.PAD_X
 
+    def _cursor_inside_pill(self, margin: float = 18.0) -> bool:
+        """True if the real physical mouse pointer is inside or above the active pill rect (immune to X11 resize LeaveNotify)."""
+        try:
+            local = QPointF(self.mapFromGlobal(QCursor.pos()))
+            r = self._current_rect()
+            hit = QRectF(r.left() - margin, 0.0, r.width() + 2.0 * margin, r.bottom() + margin)
+            return hit.contains(local)
+        except Exception:
+            return False
+
+    def _enter_peek(self):
+        if time.monotonic() < getattr(self, "_peek_cooldown_until", 0.0):
+            return
+        if self.tucked and not self.paused and self._hovered:
+            self._peek_mode = True
+            self._target_w, self._target_h = 368.0, 44.0
+            self._cur_w, self._cur_h = 368.0, 44.0
+            self._sw.snap(368.0)
+            self._sh.snap(44.0)
+            self.set_tucked(False, auto=True)
+
+    def _exit_peek(self):
+        if not self._peek_mode or self._hovered:
+            return
+        if QApplication.activePopupWidget() is not None:
+            self._peek_leave_timer.start(1500)
+            return
+        if not self._running_tasks and self.state not in ACTIVE:
+            self._peek_mode = False
+            self._peek_cooldown_until = time.monotonic() + 0.40
+            self.set_tucked(True)
+
+    def _peek_summary(self) -> tuple[str, str]:
+        """Return (left_badge, main_text) for the sleek single-line Hover-to-Peek strip."""
+        if self._timer_info is not None:
+            rem = max(0, int(self._timer_info.get("remaining", 0)))
+            lbl = (self._timer_info.get("label") or "Timer").strip()
+            return ("TIMER", f"{lbl} · {self._fmt_clock(rem)}")
+        if self._notif_offer is not None:
+            who = (self._notif_offer.get("sender") or self._notif_offer.get("app") or "Notice").strip()
+            body = " ".join((self._notif_offer.get("body") or self._notif_offer.get("summary") or "").split())
+            return ("NEW", f"{who}: {body[:44]}")
+        if self._media_info is not None and self._media_info.get("status") == "Playing":
+            title = (self._media_info.get("title") or "Playing").strip()
+            return ("PLAYING", title[:38])
+        if self._rec_info and self._rec_info.get("state") == "recording":
+            return ("REC", f"Meeting recording · {self._rec_info.get('title', 'Meeting')[:26]}")
+        now_s = time.strftime("%I:%M %p").lstrip("0")
+        return ("DELILAH", f"{now_s} · Hey Delilah or Hey Sam")
+
     def _measure_target_size(self):
+        if self._peek_mode:
+            self._target_w = 368.0
+            self._target_h = 44.0
+            return
         self._measure_target_size_inner()
         need = self._dock_need_w()
         if need > self._target_w:
@@ -1257,7 +1357,7 @@ class Overlay(QWidget):
             heights = {
                 "reader": 148,
                 "lens": 144,
-                "money": 146,
+                "money": 196 if self._money_info.get("has_goals") else 146,
                 "power": 146,
                 "predict": 134,
                 "sound": 146,
@@ -1298,6 +1398,8 @@ class Overlay(QWidget):
         t_rows = len(self._drawer_lines()) if (self._show_drawer and self._recent_tasks) else 0
         drawer_h = q_h + ((t_rows * 26 + 16) if t_rows else 0)
 
+        if self._pill_view == "assistant" and self.state == "done" and not (self._clip_offer or self._draft_offer or self._notif_offer) and len(self.text.strip()) >= 8:
+            clip_h = max(clip_h, 30)
         h = max(MIN_H, min(MAX_H, body_h + meta_h + clip_h + drawer_h + switcher_h + cmd_h + 28))
         self._target_w = float(w)
         self._target_h = float(h)
@@ -1358,6 +1460,9 @@ class Overlay(QWidget):
             if state in ("listening", "thinking", "searching", "alarm", "error"):
                 self._draft_offer = None
         self.state, self.text = state, text
+        self._scroll_y = 0.0
+        if state in ACTIVE or state == "done":
+            self._peek_mode = False
         try:
             import avatar
             avatar.get_engine().set_state(state, text)
@@ -1405,6 +1510,8 @@ class Overlay(QWidget):
             return
         self.tucked = tucked
         if tucked:
+            self._peek_mode = False
+            self._peek_leave_timer.stop()
             self._show_drawer = False
             self._hover_tuck = False
         self._auto_expanded = auto and not tucked
@@ -1413,8 +1520,8 @@ class Overlay(QWidget):
         if not tucked:
             self._resize_for_canvas(compact=False)
         self._measure_target_size()
-        if self.anim.interval() != 33:
-            self.anim.setInterval(33)
+        if self.anim.interval() != 16:
+            self.anim.setInterval(16)
         self.update()
 
     # ---- geometry ----------------------------------------------------------
@@ -1422,10 +1529,14 @@ class Overlay(QWidget):
         return QApplication.primaryScreen().availableGeometry()
 
     def _resize_for_canvas(self, compact: bool):
+        self._resize_guard_until = time.monotonic() + 0.24
         r = self._screen_rect()
         w, h = (TUCK_WIN_W, TUCK_WIN_H) if compact else (CANVAS_W, CANVAS_H)
         self.setFixedSize(w, h)
         self.move(r.center().x() - w // 2, r.top())
+        self._mask_key = None
+        rect = self._current_rect()
+        self._update_input_mask(rect, min(ds.R_SHELL, rect.height() / 2.0))
 
     def _pin_all_desktops(self):
         """Pin pill as X11 DOCK + STICKY across all workspaces so Win+D never hides it."""
@@ -1480,81 +1591,123 @@ class Overlay(QWidget):
 
     # ---- animation tick ----------------------------------------------------
     def _tick(self):
+        t_now = time.monotonic()
+        dt = min(0.06, max(0.001, t_now - self._last_tick))
+        self._last_tick = t_now
+        self._frame_dt = dt
         self._theme_tick = (self._theme_tick + 1) % 90
         if self._theme_tick == 0:
             self._sync_theme()
-        self.phase = (self.phase + 0.065) % (2 * math.pi)
+        # Frame-rate-independent phase (2.0 rad/s regardless of adaptive tick interval)
+        self.phase = (self.phase + dt * 2.0) % (2 * math.pi)
+
+        # Smooth cross-dissolve of accent color across states (purple <-> cyan <-> emerald <-> rose)
+        tgt_c = QColor(COLORS.get(self.state, "#6d5efc"))
+        ck = 1.0 - math.exp(-11.0 * dt)
+        self._col_rgb[0] += (tgt_c.red() - self._col_rgb[0]) * ck
+        self._col_rgb[1] += (tgt_c.green() - self._col_rgb[1]) * ck
+        self._col_rgb[2] += (tgt_c.blue() - self._col_rgb[2]) * ck
+        color_moving = (
+            abs(tgt_c.red() - self._col_rgb[0]) > 0.6
+            or abs(tgt_c.green() - self._col_rgb[1]) > 0.6
+            or abs(tgt_c.blue() - self._col_rgb[2]) > 0.6
+        )
+
+        # Smooth hover aura & cursor spotlight tracking
+        hk_tgt = 1.0 if self._hovered else 0.0
+        self._hover_k += (hk_tgt - self._hover_k) * (1.0 - math.exp(-15.0 * dt))
+        if abs(hk_tgt - self._hover_k) < 0.004:
+            self._hover_k = hk_tgt
+        hover_fading = abs(hk_tgt - self._hover_k) > 0.004
+        if self._cursor_pos.x() >= 0:
+            if self._spot_pos.x() < 0:
+                self._spot_pos = QPointF(self._cursor_pos)
+            else:
+                sk = 1.0 - math.exp(-22.0 * dt)
+                self._spot_pos = QPointF(
+                    self._spot_pos.x() + (self._cursor_pos.x() - self._spot_pos.x()) * sk,
+                    self._spot_pos.y() + (self._cursor_pos.y() - self._spot_pos.y()) * sk,
+                )
+
         if self.state in ("listening", "speaking"):
             try:
                 from voice import get_audio_levels
                 target_lv = get_audio_levels()
             except Exception:
                 target_lv = [0.0, 0.0, 0.0, 0.0]
+            k_up = 1.0 - math.exp(-28.0 * dt)
+            k_dn = 1.0 - math.exp(-11.0 * dt)
             for i in range(4):
                 cur = self._wave_levels[i]
                 tgt = target_lv[i] if i < len(target_lv) else 0.0
-                k = 0.62 if tgt > cur else 0.28
-                self._wave_levels[i] = cur + (tgt - cur) * k
+                self._wave_levels[i] = cur + (tgt - cur) * (k_up if tgt > cur else k_dn)
         else:
-            self._wave_levels = [v * 0.7 for v in self._wave_levels]
-        # Adaptive FPS: 30 fps while animating/active, 8 fps expanded idle, 2 fps tucked idle (zero repaint)
+            decay = math.exp(-10.0 * dt)
+            self._wave_levels = [v * decay for v in self._wave_levels]
         rec_live = bool(self._rec_info and self._rec_info.get("state") in ("recording", "processing")
                         and not self.tucked)
         self._sample_wave()
         memo_live = bool(self._memo_info and self._memo_info.get("state") in ("recording", "saving") and not self.tucked)
         if memo_live:
             self._sample_memo()
-        animating = (
-            (time.monotonic() - self._view_t0) < 0.32
-            or abs(self._sw.v) > 0.5 or abs(self._sh.v) > 0.5 or abs(self._dock_x.v) > 0.5
-            or self._news_animating()
-            or self._progress != self._target
-            or abs(self._cur_w - self._target_w) > 0.5
-            or abs(self._cur_h - self._target_h) > 0.5
-        )
-        now = time.monotonic()
-        flipping = any((now - d["t0"]) < 0.28 for d in self._flip_digits.values()) if self._flip_digits else False
-        media_playing = (self._pill_view == "media" and self._media_info is not None and self._media_info.get("status") == "Playing")
-        other_busy = animating or flipping or self.state in ACTIVE or bool(self._running_tasks)
-        busy = other_busy or media_playing
-        needs_paint = (not self.tucked) or busy
 
-        if self._progress != self._target:
-            needs_paint = True
-            if self._progress < self._target:
-                self._progress = min(1.0, self._progress + ANIM_OPEN_STEP)
-            else:
-                self._progress = max(0.0, self._progress - ANIM_CLOSE_STEP)
-                if self._progress == 0.0 and self.tucked:
+        # Physical C1-continuous spring for open / close (preserves velocity on mid-flight hover reversal)
+        self._open_s.target = self._target
+        open_moving = self._open_s.step(dt)
+        if abs(self._progress - self._open_s.x) > 1e-4 or open_moving:
+            self._progress = max(0.0, min(1.05, self._open_s.x))
+            if not open_moving and self._progress <= 0.001 and self.tucked:
+                self._progress = 0.0
+                if self.width() != TUCK_WIN_W:
                     self._resize_for_canvas(compact=True)
 
-        t_now = time.monotonic()
-        dt = max(0.001, t_now - self._last_tick)
-        self._last_tick = t_now
+        self._press_s.target = 0.984 if (self._pressed and not self.tucked) else 1.0
+        press_moving = self._press_s.step(dt)
+
         self._sw.target, self._sh.target = self._target_w, self._target_h
         if abs(self._sw.x - self._cur_w) > 1.0 and abs(self._sw.v) < 1e-6:   # size set elsewhere: follow
             self._sw.snap(self._cur_w)
             self._sh.snap(self._cur_h)
         moving = self._sw.step(dt) | self._sh.step(dt)
-        moving = self._dock_x.step(dt) | self._dock_w.step(dt) | moving
-        if moving or abs(self._cur_w - self._sw.x) > 0.05 or abs(self._cur_h - self._sh.x) > 0.05:
+        moving = self._dock_x.step(dt) | self._dock_w.step(dt) | open_moving | press_moving | moving
+
+        animating = (
+            moving
+            or color_moving
+            or hover_fading
+            or (t_now - self._view_t0) < 0.30
+            or self._news_animating()
+            or abs(self._cur_w - self._target_w) > 0.1
+            or abs(self._cur_h - self._target_h) > 0.1
+        )
+        flipping = any((t_now - d["t0"]) < 0.28 for d in self._flip_digits.values()) if self._flip_digits else False
+        media_playing = (self._pill_view == "media" and self._media_info is not None and self._media_info.get("status") == "Playing")
+        other_busy = animating or flipping or self.state in ACTIVE or bool(self._running_tasks)
+        busy = other_busy or media_playing
+        needs_paint = (not self.tucked) or busy
+
+        if moving or abs(self._cur_w - self._sw.x) > 0.03 or abs(self._cur_h - self._sh.x) > 0.03:
             self._cur_w = min(float(CANVAS_W - 8), max(40.0, self._sw.x))
             self._cur_h = min(float(CANVAS_H - FULL_Y - 6), max(6.0, self._sh.x))
             needs_paint = True
-        if t_now - self._view_t0 < 0.32:
+        if t_now - self._view_t0 < 0.30 or color_moving or hover_fading:
             needs_paint = True
 
         if rec_live:
             needs_paint = True
         if memo_live:
             needs_paint = True
-        if other_busy or (rec_live and self._pill_view == "meeting") or self._notice_active() \
-                or (memo_live and self._pill_view == "memo"):
-            target_ms = 33
-        elif media_playing:   # a slow disc spin needs ~15 fps; a video's progress bar needs 1
-            target_ms = 1000 if (self._media_info or {}).get("kind") == "video" else 66
+        # Buttery 60 FPS during any spring/color/hover transition, 30 FPS when hovered or active,
+        # 24 FPS expanded idle & tucked 36-frame sprite-blit (costs <0.1% CPU).
+        if animating or flipping or moving:
+            target_ms = 16
+        elif other_busy or self._hovered or (rec_live and self._pill_view == "meeting") \
+                or self._notice_active() or (memo_live and self._pill_view == "memo"):
+            target_ms = 28
+        elif media_playing:
+            target_ms = 90 if (self._media_info or {}).get("kind") == "video" else 42
         else:
-            target_ms = (140 if self._hovered else 600) if not self.tucked else 2500
+            target_ms = 42 if not self.tucked else 45
         if not self.tucked and t_now - getattr(self, "_last_hidden_poll", 0.0) > 0.8:
             self._last_hidden_poll = t_now
             cur_h = frozenset(ds.hidden_pill_widgets())
@@ -1570,12 +1723,12 @@ class Overlay(QWidget):
 
         if not self.tucked and self._pill_view == "timer" and self._timer_info and not self._timer_info.get("paused"):
             needs_paint = True                    # the progress edge creeps continuously
-            target_ms = min(target_ms, 80)
+            target_ms = min(target_ms, 50)
         if not self.tucked and self._pill_view == "assistant" and self._idle_glance():
             needs_paint = True                    # breathing "listening" bars + the clock
-            target_ms = min(target_ms, 180 if self._hovered else 750)
+            target_ms = min(target_ms, 33 if self._hovered else 55)
         if self.tucked and not busy:
-            needs_paint = False
+            needs_paint = not self.paused
         if self.anim.interval() != target_ms:
             self.anim.setInterval(target_ms)
 
@@ -1758,11 +1911,10 @@ class Overlay(QWidget):
 
     # ---- painting ----------------------------------------------------------
     def _current_rect(self) -> QRectF:
-        t = self._progress
-        e = _ease_out_back(t) if self._opening else (1.0 - _ease_in_cubic(1.0 - t))
+        e = max(0.0, self._progress)
         w = TUCK_W + (self._cur_w - TUCK_W) * e
-        h = TUCK_H + (self._cur_h - TUCK_H) * max(0.0, e)
-        y = TUCK_Y + (FULL_Y - TUCK_Y) * e
+        h = TUCK_H + (self._cur_h - TUCK_H) * e
+        y = TUCK_Y + (FULL_Y - TUCK_Y) * min(1.06, e)
         x = (self.width() - w) / 2.0
         return QRectF(x, max(0.0, y), max(TUCK_W, w), max(TUCK_H, h))
 
@@ -1877,8 +2029,9 @@ class Overlay(QWidget):
             c1 = col
             c2 = col.darker(130)
             c3 = col.lighter(125)
-            palette = [QColor(c1.red(), c1.green(), c1.blue(), 220), QColor(c2.red(), c2.green(), c2.blue(), 210),
-                       QColor(c3.red(), c3.green(), c3.blue(), 200), QColor(37, 99, 235, 195)]
+            c4 = col.darker(155)
+            palette = [QColor(c1.red(), c1.green(), c1.blue(), 225), QColor(c2.red(), c2.green(), c2.blue(), 215),
+                       QColor(c3.red(), c3.green(), c3.blue(), 205), QColor(c4.red(), c4.green(), c4.blue(), 200)]
 
         speed = 2.0 if active else 0.75
         spread = 0.42 if active else 0.28
@@ -1943,15 +2096,29 @@ class Overlay(QWidget):
         Uses an X11 *input* shape, which never touches what is drawn. (QWidget.setMask also
         clips the picture, and re-shaping it every animation frame made the pill flash.)"""
         m = MASK_MARGIN
+        # While springs are actively morphing, mask once to the union envelope of current & target
+        # rects so we never stall XWayland with 60 synchronous XShapeCombineRectangles calls/sec.
+        morphing = (
+            abs(self._open_s.x - self._target) > 0.01
+            or abs(self._sw.x - self._target_w) > 1.5
+            or abs(self._sh.x - self._target_h) > 1.5
+        )
+        if morphing and not self.tucked:
+            tw = max(rect.width(), self._target_w)
+            th = max(rect.height(), self._target_h)
+            tx = (self.width() - tw) / 2.0
+            mask_r = QRectF(min(rect.left(), tx), 0.0, max(rect.right(), tx + tw) - min(rect.left(), tx), max(rect.bottom(), FULL_Y + th))
+        else:
+            mask_r = rect
         kids = [ch.geometry() for ch in self.findChildren(QWidget)
                 if ch.isVisible() and ch.parentWidget() is self]
-        key = (round(rect.x()), round(rect.y()), round(rect.width()), round(rect.height()),
+        key = (round(mask_r.x()), round(mask_r.y()), round(mask_r.width()), round(mask_r.height()),
                self.width(), self.height(), tuple((g.x(), g.y(), g.width(), g.height()) for g in kids))
         if key == getattr(self, "_mask_key", None):
             return
         self._mask_key = key
         dpr = self.devicePixelRatioF()
-        r = rect.adjusted(-m, -m, m, m)
+        r = QRectF(mask_r.left() - m, 0.0, mask_r.width() + 2 * m, mask_r.bottom() + m)
         rects = _rounded_rect_strips(r.x(), r.y(), r.width(), r.height(), min(rad + m, r.height() / 2))
         rects += [(g.x(), g.y(), g.width(), g.height()) for g in kids]
         import sys as _sys
@@ -1968,18 +2135,163 @@ class Overlay(QWidget):
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
         rect = self._current_rect()
         rad = min(ds.R_SHELL, rect.height() / 2.0)
         active = self.state in ACTIVE or bool(self._running_tasks)
-        col = QColor(COLORS.get(self.state, "#38bdf8"))
+        col = QColor(
+            max(0, min(255, int(round(self._col_rgb[0])))),
+            max(0, min(255, int(round(self._col_rgb[1])))),
+            max(0, min(255, int(round(self._col_rgb[2])))),
+        )
         c1, c2, c3 = _state_triad(self.state, col)
 
         self._update_input_mask(rect, rad)
 
-        # 1) Soft drop shadow + state-matched lively outer glow
+        # Fast-path: when fully tucked & idle (and hover fade settled), blit 36-frame pre-rendered glow sprite
+        if self._progress == 0.0 and self.tucked and not (active or self.state == "error") and self._hover_k in (0.0, 1.0):
+            cache = getattr(self, "_tuck_sprites", None)
+            if cache is None:
+                cache = {}
+                self._tuck_sprites = cache
+            dpr = round(float(self.devicePixelRatioF() or 1.0), 2)
+            n_frames = 36
+            idx = int((self.phase / (2.0 * math.pi)) * n_frames) % n_frames
+            tmr_frac = 0.0
+            if self._timer_info and int(self._timer_info.get("total", 0) or 0) > 0:
+                tot = float(self._timer_info["total"])
+                rem = max(0.0, float(self._timer_info.get("remaining", 0) or 0))
+                tmr_frac = max(0.0, min(1.0, 1.0 - (rem / max(1.0, tot))))
+            tmr_b = int(round(tmr_frac * 24.0))
+            has_notif_beacon = bool(self._notif_offer or self._pending_notif or self._notif_queue)
+            media_or_rec = bool(
+                (self._media_info and self._media_info.get("status") == "Playing")
+                or (self._rec_info and self._rec_info.get("state") == "recording")
+            )
+            key = (self.state, bool(self._hovered), bool(self.paused), c1.name(), dpr, self.width(), self.height(), idx, tmr_b, has_notif_beacon, media_or_rec)
+            pm = cache.get(key)
+            if pm is None:
+                if len(cache) > 144:
+                    cache.clear()
+                ph_q = (idx / float(n_frames)) * (2.0 * math.pi)
+                pm = QPixmap(int(round(self.width() * dpr)), int(round(self.height() * dpr)))
+                pm.setDevicePixelRatio(dpr)
+                pm.fill(Qt.GlobalColor.transparent)
+                sp_p = QPainter(pm)
+                sp_p.setRenderHint(QPainter.RenderHint.Antialiasing)
+                sp_p.setPen(Qt.PenStyle.NoPen)
+                if not self.paused:
+                    breathe = 0.5 + 0.5 * math.sin(ph_q * (2.4 if media_or_rec else 1.25))
+                    hov_boost = 1.35 if self._hovered else (1.18 if media_or_rec else 1.0)
+                    shift = 0.5 + 0.5 * math.sin(ph_q * 0.9)
+                    aura_rx = rect.width() * 0.82 + 16.0
+                    aura_ry = rect.height() * 2.1 + 11.0
+                    sp_p.save()
+                    sp_p.translate(rect.center())
+                    sp_p.scale(1.0, aura_ry / max(1.0, aura_rx))
+                    aura = QRadialGradient(QPointF(0.0, 0.0), aura_rx)
+                    ac1, ac2 = QColor(c1), QColor(c2)
+                    ac1.setAlpha(min(255, int((78 + 46 * breathe) * hov_boost)))
+                    ac2.setAlpha(min(255, int((34 + 24 * breathe) * hov_boost)))
+                    aura.setColorAt(0.0, ac1)
+                    aura.setColorAt(0.55, ac2)
+                    aura.setColorAt(1.0, QColor(0, 0, 0, 0))
+                    sp_p.setBrush(aura)
+                    sp_p.drawEllipse(QPointF(0.0, 0.0), aura_rx, aura_rx)
+                    sp_p.restore()
+                    for g_px, base_a in ((9.5, 26), (6.0, 52), (3.2, 92)):
+                        gr = rect.adjusted(-g_px, -g_px * 0.78, g_px, g_px * 0.92)
+                        grad = QLinearGradient(gr.left(), gr.top(), gr.right(), gr.bottom())
+                        alpha = min(255, int(base_a * (0.76 + 0.24 * breathe) * hov_boost))
+                        g1, g2, g3 = QColor(c1), QColor(c2), QColor(c3)
+                        g1.setAlpha(alpha); g2.setAlpha(alpha); g3.setAlpha(alpha)
+                        grad.setColorAt(0.0, g1)
+                        grad.setColorAt(0.2 + 0.6 * shift, g2)
+                        grad.setColorAt(1.0, g3)
+                        gp = QPainterPath()
+                        gp.addRoundedRect(gr, rad + g_px, rad + g_px)
+                        sp_p.fillPath(gp, grad)
+                body_p = QPainterPath()
+                body_p.addRoundedRect(rect, rad, rad)
+                base_dark = QColor(getattr(config, "PILL_COLOR", "#000000"))
+                base_dark.setAlpha(255)
+                sp_p.fillPath(body_p, base_dark)
+                # Glanceable timer progress bar inside the collapsed capsule
+                if tmr_b > 0:
+                    sp_p.save()
+                    sp_p.setClipPath(body_p)
+                    pw = rect.width() * (tmr_b / 24.0)
+                    pg = QLinearGradient(rect.left(), rect.top(), rect.left() + pw, rect.top())
+                    pg.setColorAt(0.0, QColor(c1.red(), c1.green(), c1.blue(), 190))
+                    pg.setColorAt(1.0, QColor(c3.red(), c3.green(), c3.blue(), 235))
+                    sp_p.fillRect(QRectF(rect.left(), rect.top(), pw, rect.height()), pg)
+                    sp_p.restore()
+                # Warm amber corner beacon for waiting unread notification
+                if has_notif_beacon and not self.paused:
+                    sp_p.setBrush(QColor(251, 191, 36, 235))
+                    sp_p.drawEllipse(QPointF(rect.right() - 6.0, rect.center().y()), 2.4, 2.4)
+                breathe = 0.5 + 0.5 * math.sin(ph_q * 1.25)
+                rim_a = min(255, int((168 + 62 * breathe) * (1.15 if self._hovered else 1.0)))
+                rc1, rc2, rc3 = QColor(c1), QColor(c2).lighter(125), QColor(c3)
+                rc1.setAlpha(rim_a if not self.paused else 75)
+                rc2.setAlpha(min(255, int(rim_a * 1.1)) if not self.paused else 75)
+                rc3.setAlpha(rim_a if not self.paused else 75)
+                rim_grad = QLinearGradient(rect.left(), rect.top(), rect.right(), rect.bottom())
+                shift = 0.5 + 0.5 * math.sin(ph_q * 0.9)
+                rim_grad.setColorAt(0.0, rc1)
+                rim_grad.setColorAt(0.2 + 0.6 * shift, rc2)
+                rim_grad.setColorAt(1.0, rc3)
+                sp_p.setBrush(Qt.BrushStyle.NoBrush)
+                sp_p.setPen(QPen(QBrush(rim_grad), 1.35))
+                sp_p.drawPath(body_p)
+                sp_p.end()
+                cache[key] = pm
+            p.drawPixmap(0, 0, pm)
+            return
+
+        # 1) Soft drop shadow + state-matched lively outer glow (including collapsed pill ambient glow)
+        p.setPen(Qt.PenStyle.NoPen)
+        tuck_k = max(0.0, 1.0 - min(1.0, self._progress / 0.35))
+        if tuck_k > 0.01 and not self.paused:
+            breathe = 0.5 + 0.5 * math.sin(self.phase * 1.25)
+            hov_boost = 1.0 + 0.35 * self._hover_k
+            shift = 0.5 + 0.5 * math.sin(self.phase * 0.9)
+
+            # Wide soft radial ambient aura around the collapsed pure-black capsule
+            aura_rx = rect.width() * 0.82 + 16.0
+            aura_ry = rect.height() * 2.1 + 11.0
+            p.save()
+            p.translate(rect.center())
+            p.scale(1.0, aura_ry / max(1.0, aura_rx))
+            aura = QRadialGradient(QPointF(0.0, 0.0), aura_rx)
+            ac1 = QColor(c1)
+            ac2 = QColor(c2)
+            ac1.setAlpha(min(255, int((78 + 46 * breathe) * tuck_k * hov_boost)))
+            ac2.setAlpha(min(255, int((34 + 24 * breathe) * tuck_k * hov_boost)))
+            aura.setColorAt(0.0, ac1)
+            aura.setColorAt(0.55, ac2)
+            aura.setColorAt(1.0, QColor(0, 0, 0, 0))
+            p.setBrush(aura)
+            p.drawEllipse(QPointF(0.0, 0.0), aura_rx, aura_rx)
+            p.restore()
+
+            # Concentric travelling neon underglow layers hugging the collapsed capsule
+            for g_px, base_a in ((9.5, 26), (6.0, 52), (3.2, 92)):
+                gr = rect.adjusted(-g_px, -g_px * 0.78, g_px, g_px * 0.92)
+                grad = QLinearGradient(gr.left(), gr.top(), gr.right(), gr.bottom())
+                alpha = min(255, int(base_a * (0.76 + 0.24 * breathe) * tuck_k * hov_boost))
+                g1, g2, g3 = QColor(c1), QColor(c2), QColor(c3)
+                g1.setAlpha(alpha); g2.setAlpha(alpha); g3.setAlpha(alpha)
+                grad.setColorAt(0.0, g1)
+                grad.setColorAt(0.2 + 0.6 * shift, g2)
+                grad.setColorAt(1.0, g3)
+                gp = QPainterPath()
+                gp.addRoundedRect(gr, rad + g_px, rad + g_px)
+                p.fillPath(gp, grad)
+
         if self._progress > 0.05:
-            p.setPen(Qt.PenStyle.NoPen)
             # a few faint, growing layers fade out evenly instead of one hard grey slab
             for i in range(4):
                 sp = QPainterPath()
@@ -2002,39 +2314,26 @@ class Overlay(QWidget):
                 gp.addRoundedRect(glow_rect, rad + 6, rad + 6)
                 p.fillPath(gp, grad)
 
-        # 2) Rich state-tinted obsidian glass pill body + living ambient glow + grain texture
+        # 2) Pure black pill body
         path = ds.squircle(rect, rad) if rect.height() > 20 else QPainterPath()
         if rect.height() <= 20:
             path.addRoundedRect(rect, rad, rad)
-        base_dark = QColor(getattr(config, "PILL_COLOR", "#0a011c"))
-        tint_strength = 0.035 if (active or self.state == "error") else 0.0   # keep body true #0a011c
-        glass_bg = QLinearGradient(rect.left(), rect.top(), rect.right(), rect.bottom())
-        glass_bg.setColorAt(0.0, _mix(base_dark, c2, tint_strength * 0.75, 254))
-        glass_bg.setColorAt(0.52, _mix(base_dark, c1, tint_strength, 253))
-        glass_bg.setColorAt(1.0, _mix(base_dark, c3, tint_strength * 0.85, 252))
-        p.fillPath(path, glass_bg)
+        base_dark = QColor(getattr(config, "PILL_COLOR", "#000000"))
+        base_dark.setAlpha(255)
+        p.fillPath(path, base_dark)
 
         p.save()
         p.setClipPath(path)
 
-        # Subtle radial ambient light radiating from the orb (kept tight so #0a011c stays deep)
-        orb_glow_r = max(120.0, rect.height() * 1.2)
-        orb_glow = QRadialGradient(QPointF(rect.left() + 38.0, rect.top() + 35.0), orb_glow_r)
-        og1 = QColor(c1); og1.setAlpha(int(16 if active else 5))
-        og2 = QColor(c2); og2.setAlpha(0)
-        orb_glow.setColorAt(0.0, og1)
-        orb_glow.setColorAt(1.0, og2)
-        p.fillRect(rect, orb_glow)
-
-        if active:
-            drift_x = rect.left() + rect.width() * (0.62 + 0.14 * math.sin(self.phase * 0.8))
-            drift_y = rect.top() + rect.height() * (0.45 + 0.18 * math.cos(self.phase * 0.6))
-            drift_glow = QRadialGradient(QPointF(drift_x, drift_y), rect.width() * 0.45)
-            dg1 = QColor(c3); dg1.setAlpha(10)
-            dg2 = QColor(c3); dg2.setAlpha(0)
-            drift_glow.setColorAt(0.0, dg1)
-            drift_glow.setColorAt(1.0, dg2)
-            p.fillRect(rect, drift_glow)
+        # Subtle radial ambient light strictly around the orb when expanded & active (keeps body pure #000000)
+        if active and rect.height() > 20:
+            orb_glow_r = max(90.0, rect.height() * 0.85)
+            orb_glow = QRadialGradient(QPointF(rect.left() + 38.0, rect.top() + 35.0), orb_glow_r)
+            og1 = QColor(c1); og1.setAlpha(10)
+            og2 = QColor(c2); og2.setAlpha(0)
+            orb_glow.setColorAt(0.0, og1)
+            orb_glow.setColorAt(1.0, og2)
+            p.fillRect(rect, orb_glow)
 
         # Brand signature: voiceprint contours rippling out from the orb (breathe with her voice)
         if rect.height() > 40 and self._progress > 0.3:
@@ -2051,24 +2350,35 @@ class Overlay(QWidget):
             p.drawPixmap(QPointF(rect.left(), rect.top()), vp)
             p.setOpacity(1.0)
 
-        # Subtle frosted-glass micro-grain texture
-        p.drawTiledPixmap(rect, _noise_tile())
-
-        # Crisp top edge glass rim kiss (no heavy wash over #0a011c)
-        sheen_h = min(18.0, rect.height() * 0.25)
-        sheen = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.top() + sheen_h)
-        sc = c3.lighter(140)
-        sc.setAlpha(12)
-        sheen.setColorAt(0.0, sc)
-        sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
-        p.fillRect(QRectF(rect.left(), rect.top(), rect.width(), sheen_h), sheen)
+        # Crisp top edge glass rim kiss (ultra-subtle so body stays pure #000000)
+        if rect.height() > 20:
+            sheen_h = min(14.0, rect.height() * 0.2)
+            sheen = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.top() + sheen_h)
+            sheen.setColorAt(0.0, QColor(255, 255, 255, 8))
+            sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
+            p.fillRect(QRectF(rect.left(), rect.top(), rect.width(), sheen_h), sheen)
         p.restore()
 
-        # 3) Rim: a hairline always; the travelling halo while she's busy
+        ps = self._press_s.x
+        if abs(ps - 1.0) > 0.0005 and rect.height() > 20:
+            p.translate(rect.center())
+            p.scale(ps, ps)
+            p.translate(-rect.center())
+
+        # 3) Rim: a hairline always; smooth cursor-tracked spotlight on hover; travelling halo while busy
         if rect.height() > 20:
             p.setPen(QPen(QColor(255, 255, 255, 30), 1.0))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawPath(path)
+            if self._hover_k > 0.01 and self._spot_pos.x() >= 0:
+                spot = QRadialGradient(self._spot_pos, 105.0)
+                sp_hi = QColor(c1).lighter(135)
+                sp_hi.setAlpha(int(160 * self._hover_k))
+                spot.setColorAt(0.0, sp_hi)
+                spot.setColorAt(0.55, QColor(255, 255, 255, int(56 * self._hover_k)))
+                spot.setColorAt(1.0, QColor(255, 255, 255, 0))
+                p.setPen(QPen(QBrush(spot), 1.4))
+                p.drawPath(path)
             top_hl = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.top() + 18)
             top_hl.setColorAt(0, QColor(255, 255, 255, 40))
             top_hl.setColorAt(1, QColor(255, 255, 255, 0))
@@ -2090,23 +2400,35 @@ class Overlay(QWidget):
             p.setPen(QPen(ring, 1.5))
             p.drawPath(path)
         else:
-            border = QColor(c1)
-            border.setAlpha(190 if self._progress < 0.1 else 96)
-            p.setPen(QPen(border, 1.1))
+            # Collapsed pill luminous glow rim (travelling gradient highlight around pure-black capsule)
+            breathe = 0.5 + 0.5 * math.sin(self.phase * 1.25)
+            rim_grad = QLinearGradient(rect.left(), rect.top(), rect.right(), rect.bottom())
+            rim_a = min(255, int((168 + 62 * breathe) * (1.0 + 0.15 * self._hover_k)))
+            rc1, rc2, rc3 = QColor(c1), QColor(c2).lighter(125), QColor(c3)
+            rc1.setAlpha(rim_a if not self.paused else 75)
+            rc2.setAlpha(min(255, int(rim_a * 1.1)) if not self.paused else 75)
+            rc3.setAlpha(rim_a if not self.paused else 75)
+            shift = 0.5 + 0.5 * math.sin(self.phase * 0.9)
+            rim_grad.setColorAt(0.0, rc1)
+            rim_grad.setColorAt(0.2 + 0.6 * shift, rc2)
+            rim_grad.setColorAt(1.0, rc3)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QBrush(rim_grad), 1.35))
             p.drawPath(path)
 
-        # 4) Content
-        content_alpha = max(0.0, min(1.0, (self._progress - 0.45) / 0.55))
+        # 4) Content (clipped to squircle shell so morphing between view sizes never bleeds past corners)
+        content_alpha = ds.ease_out_cubic(max(0.0, min(1.0, (self._progress - 0.28) / 0.72)))
         if self._painted_view != self._pill_view:
             if self._painted_view is not None:
                 self._view_t0 = time.monotonic()
             self._painted_view = self._pill_view
-        vt = ds.ease_out_cubic((time.monotonic() - self._view_t0) / 0.30)
+        vt = ds.ease_out_cubic((time.monotonic() - self._view_t0) / 0.24)
         self._dock_alpha = content_alpha
-        if content_alpha > 0.02:
-            p.setOpacity(content_alpha * (0.25 + 0.75 * vt))
+        if content_alpha > 0.015:
+            p.setClipPath(path)
+            p.setOpacity(content_alpha * (0.30 + 0.70 * vt))
             if vt < 1.0:
-                p.translate(0, 7.0 * (1.0 - vt))
+                p.translate(0, 5.0 * (1.0 - vt))
             self._hit_view_btns = []
             self._hit_timer_cancel = None
             self._hit_timer_pause = None
@@ -2133,6 +2455,14 @@ class Overlay(QWidget):
                 self._cmd_input.setGeometry(
                     int(rect.left() + 16), int(rect.bottom() - 32), int(rect.width() - 32), 26
                 )
+
+            if self._peek_mode:
+                self._draw_orb(p, rect.left() + 24.0, rect.center().y(), 11.5, active)
+                tag, msg = self._peek_summary()
+                ds.pill_button(p, QRectF(rect.left() + 44.0, rect.center().y() - 9.0, 62.0, 18.0), tag, kind="soft", accent=QColor(c1))
+                ds.text(p, QRectF(rect.left() + 114.0, rect.top(), rect.width() - 128.0, rect.height()), msg, "caption", ds.INK["1"])
+                p.setOpacity(1.0)
+                return
 
             if self._pill_view == "timer" and self._timer_info is not None:
                 self._paint_timer(p, rect, QColor(c1))
@@ -2224,6 +2554,7 @@ class Overlay(QWidget):
                     drew_avatar = False
             if not drew_avatar:
                 self._draw_orb(p, rect.left() + 44.0, top_cy, 30.4, active)
+            self._hit_orb = QRectF(rect.left() + 14.0, top_cy - 30.0, 60.0, 60.0)
 
             meta = self._meta_line()
             q_items = list(reversed(self._draft_queue[-4:])) if (self._show_drawer and self._draft_queue) else []
@@ -2250,12 +2581,18 @@ class Overlay(QWidget):
             if self._idle_glance(meta, clip_h, drawer, q_items):
                 self._paint_idle_glance(p, rect, top_cy, QColor(c1))
             else:
+                p.save()
+                p.setClipRect(tr)
+                if self._scroll_y > 0:
+                    p.translate(0.0, -self._scroll_y)
                 p.drawText(tr, align | Qt.TextFlag.TextWordWrap, self.text)
+                p.restore()
 
-            # Opt-in Smart Clipboard pill chips OR Auto-Draft action buttons
+            # Opt-in Smart Clipboard pill chips OR Auto-Draft action buttons OR Reply Copy/Replay chips
             y_cursor = tr.bottom() + 4
             self._clip_btns = []
             self._draft_btns = []
+            self._reply_btns = []
             if self._draft_offer:
                 p.setFont(self._meta_font)
                 fm_c = QFontMetrics(self._meta_font)
@@ -2294,11 +2631,34 @@ class Overlay(QWidget):
                     self._draft_btns.append((br, key, lbl or key))
                     cx += bw + 6
                 y_cursor += 30
+            elif self.state == "done" and len(self.text.strip()) >= 8:
+                p.setFont(self._meta_font)
+                fm_c = QFontMetrics(self._meta_font)
+                cx = rect.left() + 90
+                for key, lbl, iname in (("copy_reply", "Copy", "copy"), ("replay_reply", "Replay", "speak")):
+                    bw = fm_c.horizontalAdvance(lbl) + 26
+                    br = QRectF(cx, y_cursor, bw, 22)
+                    cp = QPainterPath()
+                    cp.addRoundedRect(br, 10, 10)
+                    hov = (self._hover_chip == key)
+                    p.fillPath(cp, QColor(255, 255, 255, 40 if hov else 20))
+                    p.setPen(QPen(QColor(255, 255, 255, 68 if hov else 38), 1.0))
+                    p.drawPath(cp)
+                    _draw_icon_text(p, br, iname, lbl, QColor(241, 245, 249), 11, 4.0)
+                    self._reply_btns.append((br, key, lbl))
+                    cx += bw + 7
+                y_cursor += 28
             elif self._clip_offer:
                 p.setFont(self._meta_font)
                 fm_c = QFontMetrics(self._meta_font)
                 cx = rect.left() + 90
-                for key, lbl, iname in (("explain", "Explain", ""), ("read_aloud", "Read Aloud", ""), ("save_kb", "Remember", ""), ("dismiss", "", "close")):
+                clip_specs = {
+                    "url": (("open_url", "Open Link", ""), ("summarize", "Summarize", ""), ("save_kb", "Remember", ""), ("dismiss", "", "close")),
+                    "code": (("explain", "Explain Fix", ""), ("read_aloud", "Read Aloud", ""), ("save_kb", "Remember", ""), ("dismiss", "", "close")),
+                    "money": (("convert_money", "Convert", ""), ("read_aloud", "Read Aloud", ""), ("save_kb", "Remember", ""), ("dismiss", "", "close")),
+                    "title": (("explain", "What is this?", ""), ("read_aloud", "Read Aloud", ""), ("save_kb", "Remember", ""), ("dismiss", "", "close")),
+                }.get(self._clip_kind, (("explain", "Explain", ""), ("read_aloud", "Read Aloud", ""), ("save_kb", "Remember", ""), ("dismiss", "", "close")))
+                for key, lbl, iname in clip_specs:
                     bw = (fm_c.horizontalAdvance(lbl) + 18) if lbl else 26
                     br = QRectF(cx, y_cursor, bw, 24)
                     cp = QPainterPath()
@@ -2345,6 +2705,23 @@ class Overlay(QWidget):
                     self._notif_btns.append((br, key, lbl or key))
                     cx += bw + 6
                 y_cursor += 30
+            elif self.state == "done" and len(self.text.strip()) >= 8:
+                p.setFont(self._meta_font)
+                fm_c = QFontMetrics(self._meta_font)
+                cx = rect.left() + 90
+                for key, lbl, iname in (("copy_reply", "Copy", "copy"), ("replay_reply", "Replay", "speak")):
+                    bw = fm_c.horizontalAdvance(lbl) + 26
+                    br = QRectF(cx, y_cursor, bw, 22)
+                    cp = QPainterPath()
+                    cp.addRoundedRect(br, 10, 10)
+                    hov = (self._hover_chip == key)
+                    p.fillPath(cp, QColor(255, 255, 255, 40 if hov else 20))
+                    p.setPen(QPen(QColor(255, 255, 255, 68 if hov else 38), 1.0))
+                    p.drawPath(cp)
+                    _draw_icon_text(p, br, iname, lbl, QColor(241, 245, 249), 11, 4.0)
+                    self._reply_btns.append((br, key, lbl))
+                    cx += bw + 7
+                y_cursor += 28
 
             # Live task badge ("2 tasks running · 4s ▸" or "Worked for 3s ▸")
             can_stop = self._can_stop()
@@ -2958,6 +3335,13 @@ class Overlay(QWidget):
         urgency = (d.get("urgency") or "normal").lower()
         urgent = urgency not in ("normal", "low", "")
         app = (d.get("app") or d.get("platform") or "Notification").strip()
+        # Subtle hover highlight when pointing anywhere on the notification card body to open its source app
+        body_hov = (self._hover_chip == "notif:open_source")
+        card_body_r = QRectF(x0 - 6, top - 4, (right - x0) + 12, max(52.0, (rect.top() + self._notice_body_h() - ds.PAD_Y - 38) - top + 6))
+        if body_hov:
+            p.setPen(QPen(QColor(255, 255, 255, 28), 1.0))
+            p.setBrush(QColor(255, 255, 255, 11))
+            p.drawRoundedRect(card_body_r, 11, 11)
         # top row: app badge · app name · time ...... urgency · ×
         bs = 18
         badge = self._app_badge(app, bs)
@@ -2968,7 +3352,8 @@ class Overlay(QWidget):
         when = "now" if age < 60 else f"{age // 60}m ago"
         if self._notif_queue:
             when += f"  ·  +{len(self._notif_queue)} more"
-        ds.text(p, QRectF(x0 + bs + 8, top, 220, bs), f"{app}  ·  {when}", "eyebrow", ds.INK["3"])
+        hdr_lbl = f"{app}  ·  {when}" + ("  ·  Click to open ↗" if body_hov else "")
+        ds.text(p, QRectF(x0 + bs + 8, top, 280, bs), hdr_lbl, "eyebrow", ds.INK["2"] if body_hov else ds.INK["3"])
         cr = QRectF(right - 26, top - 4, 26, 26)
         ds.icon_button(p, cr, self._ico("close", 12), hover=(self._hover_chip == "notif:dismiss"), kind="ghost")
         self._notif_btns.append((cr, "dismiss", "dismiss"))
@@ -3024,6 +3409,8 @@ class Overlay(QWidget):
         if self._hover_chip == "notif:mute_1h":
             ds.text(p, QRectF(mr.left() - 90, by, 84, 32), "Mute for 1 hour", "caption", ds.INK["2"],
                     align=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, elide=False)
+        # Clicking anywhere on the notification card body (outside specific buttons above) opens the source app/URL
+        self._notif_btns.append((card_body_r, "open_source", "Open source"))
         p.restore()
         # how long until it tucks away (paused while you hover)
         if self.tuck_timer.isActive() and not self._hovered:
@@ -3262,7 +3649,8 @@ class Overlay(QWidget):
                     lx += 10 + lw + 12
 
     def _idle_glance(self, meta="", clip_h=0, drawer=None, q_items=None) -> bool:
-        return (self.state == "idle" and self.text.startswith("Say") and "Delilah" in self.text
+        return (self.state == "idle" and "Delilah" in self.text
+                and (self.text.startswith("Say") or self.text.startswith("Hey Delilah"))
                 and not meta and not clip_h and not drawer and not q_items)
 
     def _paint_idle_glance(self, p: QPainter, rect: QRectF, cy: float, accent: QColor):
@@ -3272,11 +3660,11 @@ class Overlay(QWidget):
         x = rect.left() + 90
         clock = time.strftime("%H:%M")
         cw = ds.text_w(clock, "numeral_sm") + 4
-        cx = rect.right() - 46 - cw
-        ds.text(p, QRectF(cx, cy - 15, cw, 30), clock, "numeral_sm", ds.INK["2"], elide=False)
+        cx = rect.right() - 22 - cw
+        ds.text(p, QRectF(cx, cy - 22, cw, 26), clock, "numeral_sm", ds.INK["2"], elide=False)
         ds.text(p, QRectF(x, cy - 21, cx - x - 8, 22), greet, "title", ds.INK["1"])
-        # second line: date · listening bars · hint
-        y = cy + 2
+        # second line: date · listening bars · "Hey Delilah or Hey Sam"
+        y = cy + 3
         date = time.strftime("%a ") + str(time.localtime().tm_mday) + time.strftime(" %b")
         dw = ds.text_w(date, "caption") + 2
         ds.text(p, QRectF(x, y, dw, 18), date, "caption", ds.INK["3"], elide=False)
@@ -3290,7 +3678,7 @@ class Overlay(QWidget):
             p.setBrush(c)
             p.drawRoundedRect(QRectF(bx + i * 4.5, y + 9 - bh / 2, 2.5, bh), 1.25, 1.25)
         hx = bx + 4 * 4.5 + 6
-        ds.text(p, QRectF(hx, y, cx - hx - 8, 18), "Say “Delilah”", "caption", ds.INK["2"])
+        ds.text(p, QRectF(hx, y, rect.right() - 18 - hx, 18), "Hey Delilah or Hey Sam", "caption", ds.INK["2"])
 
     # ---- voice memos ----------------------------------------------------------
     def _sample_memo(self):
@@ -3440,10 +3828,13 @@ class Overlay(QWidget):
             ds.text(p, QRectF(x0, top, right - x0, 28), ni.get("intro") or "Getting the headlines…", "body", ds.INK["2"])
             return
 
-        # animation state: spread follows hover, positions glide to their slot, new cards get a birth time
+        # animation state: spread follows hover with dt-invariant exponential ease
+        fdt = getattr(self, "_frame_dt", 0.016)
+        k_sp = 1.0 - math.exp(-13.0 * fdt)
+        k_pos = 1.0 - math.exp(-15.0 * fdt)
         tgt = 1.0 if (self._hovered and len(stack) > 1) else 0.0
-        self._news_spread += (tgt - self._news_spread) * 0.22
-        if abs(self._news_spread - tgt) < 0.005:
+        self._news_spread += (tgt - self._news_spread) * k_sp
+        if abs(self._news_spread - tgt) < 0.004:
             self._news_spread = tgt
         sp = self._news_spread
         keys = {c["key"] for c in stack}
@@ -3453,8 +3844,8 @@ class Overlay(QWidget):
                 self._news_born[k] = now if (reading and i == 0) else now - 5.0
                 self._news_pos[k] = -1.0 if (reading and i == 0) else float(i)
             cur = self._news_pos.get(k, float(i))
-            cur += (i - cur) * 0.24
-            self._news_pos[k] = i if abs(i - cur) < 0.01 else cur
+            cur += (i - cur) * k_pos
+            self._news_pos[k] = i if abs(i - cur) < 0.005 else cur
         for k in list(self._news_born):
             if k not in keys:
                 self._news_born.pop(k, None)
@@ -3807,6 +4198,24 @@ class Overlay(QWidget):
         if items:
             cr = QRectF(right - 54, top - 3, 54, 22)
             self._sbtn(p, cr, "clip", "clear", "Clear", kind="ghost")
+        if self._shelf_drag_over:
+            dz_w = (right - x0 - 12.0) / 3.0
+            zones = (
+                ("shelf", "Stash to Shelf", "shelf"),
+                ("reader" if self._drag_kind in ("book", "text") else "summarize",
+                 "Read in Reader" if self._drag_kind in ("book", "text") else "Summarize", "reader"),
+                ("vision" if self._drag_kind == "image" else "read_aloud",
+                 "Ask Vision" if self._drag_kind == "image" else "Read Aloud", "speak"),
+            )
+            for zi, (zk, zlbl, zico) in enumerate(zones):
+                zr = QRectF(x0 + zi * (dz_w + 6.0), top + 22, dz_w, 58)
+                hot = (self._drag_zone == zk)
+                p.setPen(QPen(ds.GOOD if hot else QColor(255, 255, 255, 48), 1.4 if hot else 1.0, Qt.PenStyle.DashLine))
+                p.setBrush(QColor(52, 211, 153, 42) if hot else ds.SURFACE["track"])
+                p.drawRoundedRect(zr, 11, 11)
+                _draw_icon_text(p, QRectF(zr.left(), zr.top() + 10, zr.width(), 18), zico, "", ds.GOOD if hot else ds.INK["2"], 15)
+                ds.text(p, QRectF(zr.left() + 4, zr.top() + 31, zr.width() - 8, 20), zlbl, "caption", ds.INK["1"] if hot else ds.INK["2"], align=Qt.AlignmentFlag.AlignCenter)
+            return
         if not items:
             ds.text(p, QRectF(x0, top + 28, right - x0, 22), "Copy any link, error, amount or text", "title")
             ds.text(p, QRectF(x0, top + 52, right - x0, 18), "Delilah classifies it and keeps a 1-tap history ring.", "caption", ds.INK["3"])
@@ -3870,6 +4279,24 @@ class Overlay(QWidget):
         ds.eyebrow(p, x0, top, right - x0 - 60, head, dot=ds.GOOD if self._shelf_drag_over else accent, pulse=pulse)
         if items:
             self._sbtn(p, QRectF(right - 54, top - 3, 54, 22), "shelf", "clear", "Clear", kind="ghost")
+        if self._shelf_drag_over:
+            dz_w = (right - x0 - 12.0) / 3.0
+            zones = (
+                ("shelf", "Stash to Shelf", "shelf"),
+                ("reader" if self._drag_kind in ("book", "text") else "summarize",
+                 "Read in Reader" if self._drag_kind in ("book", "text") else "Summarize", "reader"),
+                ("vision" if self._drag_kind == "image" else "read_aloud",
+                 "Ask Vision" if self._drag_kind == "image" else "Read Aloud", "speak"),
+            )
+            for zi, (zk, zlbl, zico) in enumerate(zones):
+                zr = QRectF(x0 + zi * (dz_w + 6.0), top + 22, dz_w, 58)
+                hot = (self._drag_zone == zk)
+                p.setPen(QPen(ds.GOOD if hot else QColor(255, 255, 255, 48), 1.4 if hot else 1.0, Qt.PenStyle.DashLine))
+                p.setBrush(QColor(52, 211, 153, 42) if hot else ds.SURFACE["track"])
+                p.drawRoundedRect(zr, 11, 11)
+                _draw_icon_text(p, QRectF(zr.left(), zr.top() + 10, zr.width(), 18), zico, "", ds.GOOD if hot else ds.INK["2"], 15)
+                ds.text(p, QRectF(zr.left() + 4, zr.top() + 31, zr.width() - 8, 20), zlbl, "caption", ds.INK["1"] if hot else ds.INK["2"], align=Qt.AlignmentFlag.AlignCenter)
+            return
         if not items:
             dz = QRectF(x0, top + 22, right - x0, 58)
             pen = QPen(ds.GOOD if self._shelf_drag_over else QColor(255, 255, 255, 42), 1.2, Qt.PenStyle.DashLine)
@@ -3970,9 +4397,38 @@ class Overlay(QWidget):
         due_txt = f"{due_n} bill{'s' if due_n != 1 else ''} due ({mi.get('due_next')[:12]})" if due_n else "No bills due 7d"
         ds.text(p, QRectF(x0, top + 64, right - x0, 16),
                 f"Month: {mi.get('month_str', '₦0')}  ·  {due_txt}", "caption", ds.INK["2"])
-        by = top + 86
-        self._sbtn(p, QRectF(x0, by, 124, 28), "money", "hub", "Finance Hub", ico="wallet", kind="accent", accent=accent)
-        self._sbtn(p, QRectF(x0 + 132, by, 122, 28), "money", "ask", "Spend report", ico="spark", kind="soft")
+        if mi.get("has_goals"):
+            met = bool(mi.get("week_met"))
+            wt = float(mi.get("week_target") or 0.0)
+            wpct = float(mi.get("week_pct") or 0.0)
+            g_col = ds.GOOD if (met or wt <= 0) else ds.WARN
+            ds.text(
+                p, QRectF(x0, top + 84, right - x0 - 92, 16),
+                f"Make: {mi.get('need_day_str', '₦0')}/d · {mi.get('need_week_str', '₦0')}/wk · {mi.get('need_month_str', '₦0')}/mo",
+                "caption", ds.INK["1"],
+            )
+            badge_t = "✓ Week met" if (met or wt <= 0) else f"{int(round(wpct * 100))}% of wk"
+            ds.text(p, QRectF(right - 90, top + 84, 90, 16), badge_t, "caption", g_col,
+                    align=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            ds.scrubber(p, QRectF(x0, top + 104, right - x0, 6),
+                        1.0 if wt <= 0 else min(1.0, max(0.03, wpct)), g_col)
+            wk_line = (
+                f"Week: {mi.get('week_prog_str', '₦0')} / {mi.get('week_target_str', '₦0')} · Goal met!"
+                if met else (
+                    "All target-date goals reached!" if wt <= 0 else
+                    f"Week: {mi.get('week_prog_str', '₦0')} / {mi.get('week_target_str', '₦0')} · {mi.get('week_left_str', '₦0')} left"
+                )
+            )
+            ds.text(p, QRectF(x0, top + 114, right - x0, 16), wk_line, "caption", ds.INK["2"])
+            by = top + 136
+            self._sbtn(p, QRectF(x0, by, 118, 28), "money", "hub", "Finance Hub", ico="wallet", kind="accent", accent=accent)
+            self._sbtn(p, QRectF(x0 + 124, by, 114, 28), "money", "goal_check", "Week check", ico="bell", kind="soft")
+            self._sbtn(p, QRectF(x0 + 244, by, 120, 28), "money", "ask", "Spend report", ico="spark", kind="soft")
+        else:
+            by = top + 86
+            self._sbtn(p, QRectF(x0, by, 118, 28), "money", "hub", "Finance Hub", ico="wallet", kind="accent", accent=accent)
+            self._sbtn(p, QRectF(x0 + 124, by, 122, 28), "money", "hub", "+ Saving plan", ico="plus", kind="soft")
+            self._sbtn(p, QRectF(x0 + 252, by, 114, 28), "money", "ask", "Spend report", ico="spark", kind="soft")
 
     def _paint_power(self, p: QPainter, rect: QRectF, accent: QColor):
         x0, right = rect.left() + ds.PAD_X, rect.right() - ds.PAD_X
@@ -4084,10 +4540,21 @@ class Overlay(QWidget):
             - (0.0 if self._memo_info else 30.0) - 30.0 - 28.0 - 6
         f = ds.font("caption")
         fm = QFontMetricsF(f)
-        # Ensure currently active view is always visible in the dock window
+        # Keep dock tabs in fixed order whenever the active tab fits inside max_x so the spring
+        # capsule glides smoothly between tabs; only promote an overflowed active tab if needed.
         ordered_views = list(views)
         cur_idx = next((i for i, (vk, _) in enumerate(ordered_views) if vk == self._pill_view), 0)
-        if cur_idx > 1:
+        probe_x = x
+        cur_fits = True
+        for i, (_vk, vlabel) in enumerate(ordered_views):
+            lbl_p = vlabel if len(vlabel) <= 14 else vlabel[:13].rstrip() + "…"
+            bw_p = 10 + 13 + 6 + fm.horizontalAdvance(lbl_p) + 10
+            if probe_x + bw_p > max_x:
+                if i <= cur_idx:
+                    cur_fits = False
+                break
+            probe_x += bw_p + 2
+        if not cur_fits and cur_idx > 1:
             picked = ordered_views.pop(cur_idx)
             ordered_views.insert(1, picked)
         items = []
@@ -4212,6 +4679,17 @@ class Overlay(QWidget):
         super().enterEvent(e)
         self._hovered = True
         self.tuck_timer.stop()
+        self._peek_leave_timer.stop()
+        if self.anim.interval() > 16:
+            self.anim.setInterval(16)
+        self.update()
+        if (
+            self.tucked
+            and not self.paused
+            and not self._draft_queue
+            and time.monotonic() >= getattr(self, "_peek_cooldown_until", 0.0)
+        ):
+            self._peek_timer.start(160)
         if self._pill_view == "news":
             self._measure_target_size()
             self.update()
@@ -4225,7 +4703,17 @@ class Overlay(QWidget):
                 self._measure_target_size()
                 self.update()
 
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and not self.tucked:
+            self._pressed = True
+            self._press_t0 = time.monotonic()
+            if self.anim.interval() != 16:
+                self.anim.setInterval(16)
+            self.update()
+        super().mousePressEvent(e)
+
     def mouseMoveEvent(self, e):
+        self._cursor_pos = e.position()
         if not self.tucked:
             tgt = self._stop_target(e.position())
             if tgt != self._hover_stop:
@@ -4234,10 +4722,11 @@ class Overlay(QWidget):
                 self.setToolTip("Stop all running tasks" if tgt == "all" else ("Stop this task" if tgt is not None else self.text))
                 self.update()
             chip_hov = None
-            for br, key, _lbl in (self._draft_btns if self._draft_offer else (self._clip_btns if self._clip_offer else self._notif_btns)):
+            for br, key, _lbl in (self._draft_btns if self._draft_offer else (self._clip_btns if self._clip_offer else (self._notif_btns if self._notif_offer else self._reply_btns))):
                 if br.adjusted(-2, -2, 2, 2).contains(e.position()):
                     chip_hov = f"notif:{key}" if self._notif_offer and not self._draft_offer and not self._clip_offer else key
                     break
+            self.update()
             draft_hov = None
             if chip_hov is None and self._show_drawer:
                 for rr, item in self._hit_draft_rows:
@@ -4321,8 +4810,29 @@ class Overlay(QWidget):
                 self._hover_tuck = hov
                 self.update()
 
+    def _check_post_resize_leave(self):
+        if time.monotonic() < getattr(self, "_resize_guard_until", 0.0):
+            QTimer.singleShot(80, self._check_post_resize_leave)
+            return
+        if self._hovered and not self.underMouse():
+            self._handle_mouse_left()
+
     def leaveEvent(self, _):
+        # X11 fires synthetic LeaveNotify when _resize_for_canvas expands 116x34 -> 640x440 under a stationary cursor
+        if time.monotonic() < getattr(self, "_resize_guard_until", 0.0):
+            QTimer.singleShot(250, self._check_post_resize_leave)
+            return
+        self._handle_mouse_left()
+
+    def _handle_mouse_left(self):
         self._hovered = False
+        self._pressed = False
+        self._cursor_pos = QPointF(-1.0, -1.0)
+        self._peek_timer.stop()
+        if self.anim.interval() != 16:
+            self.anim.setInterval(16)
+        if self._peek_mode:
+            self._peek_leave_timer.start(3000)
         if self._pill_view == "news":
             self._measure_target_size()
             self.update()
@@ -4339,15 +4849,26 @@ class Overlay(QWidget):
             self._hover_view = None
             self.setCursor(Qt.CursorShape.ArrowCursor)
             self.update()
-        if not self.tucked and not self._running_tasks and not self._show_drawer and self.state not in ACTIVE and not self._pinned_view and not self._cmd_bar_open and not (self._timer_info and self._pill_view == "timer"):
-            delay = 12000 if self._draft_offer else (config.AUTO_TUCK_AFTER_SEC * 1000 if config.AUTO_TUCK_AFTER_SEC else 0)
+        if not self.tucked and not self._peek_mode and not self._running_tasks and not self._show_drawer and self.state not in ACTIVE and not self._pinned_view and not self._cmd_bar_open and not (self._timer_info and self._pill_view == "timer"):
+            delay = 12000 if self._draft_offer else ((config.AUTO_TUCK_AFTER_SEC or 3) * 1000 if config.AUTO_TUCK_AFTER_SEC else 0)
             if delay:
                 self.tuck_timer.start(delay)
 
     def mouseReleaseEvent(self, e):
         if e.button() != Qt.MouseButton.LeftButton:
             return
+        self._pressed = False
+        if self._peek_mode:
+            self._peek_mode = False
+            self._peek_leave_timer.stop()
+            self._view_t0 = time.monotonic()
+            self._measure_target_size()
+            if self.anim.interval() != 16:
+                self.anim.setInterval(16)
+            self.update()
+            return
         if self.tucked:
+            self._peek_timer.stop()
             self.tuck_timer.stop()
             self.set_tucked(False)
             return
@@ -4435,8 +4956,11 @@ class Overlay(QWidget):
                     self._notif_offer = self._pop_notice()
                     if key != "dismiss":
                         self.notif_quick_action.emit(key, info)
-                    self._measure_target_size()
-                    self.update()
+                    if key in ("open_source", "open_link", "dismiss") and self._notif_offer is None and not self._pinned_view:
+                        self.set_tucked(True)
+                    else:
+                        self._measure_target_size()
+                        self.update()
                     return
         if self._draft_offer and self._draft_btns:
             for br, key, _lbl in self._draft_btns:
@@ -4480,6 +5004,19 @@ class Overlay(QWidget):
                     self._measure_target_size()
                     self.update()
                     return
+        if self._reply_btns:
+            for br, key, _lbl in self._reply_btns:
+                if br.adjusted(-2, -2, 2, 2).contains(e.position()):
+                    if key == "copy_reply" and self.text:
+                        QApplication.clipboard().setText(self.text)
+                        self.setToolTip("Copied reply to clipboard")
+                    elif key == "replay_reply" and self.text:
+                        self.reply_replay_requested.emit(self.text)
+                    self.update()
+                    return
+        if self._hit_orb is not None and self._hit_orb.contains(e.position()) and self._pill_view == "assistant":
+            self.orb_tapped.emit()
+            return
         rect = self._current_rect()
         if e.position().x() > rect.right() - 44 and e.position().y() < rect.top() + 50:
             self.tuck_timer.stop()
@@ -4492,19 +5029,44 @@ class Overlay(QWidget):
             self.update()
 
     def wheelEvent(self, e):
-        if self.tucked:
+        dy = e.angleDelta().y()
+        dx = e.angleDelta().x()
+        if self._peek_mode:
+            if dy < 0:
+                self._peek_mode = False
+                self._measure_target_size()
+                self.update()
             return
+        if self.tucked:
+            if dy < 0:
+                self.tuck_timer.stop()
+                self.set_tucked(False)
+            return
+        rect = self._current_rect()
+        in_dock = e.position().y() >= rect.bottom() - ds.DOCK_H - 6
+        if not in_dock and abs(dy) >= abs(dx) and dy != 0:
+            step = 1 if dy > 0 else -1
+            if self._pill_view == "timer" and self._timer_info is not None:
+                self.timer_adjust_requested.emit(int(self._timer_info["id"]), step * 60)
+                return
+            if self._pill_view == "media":
+                self.media_action.emit("vol_up" if step > 0 else "vol_down")
+                return
+            if self._pill_view == "assistant" and len(self.text) > 120:
+                self._scroll_y = max(0.0, min(180.0, self._scroll_y - step * 24.0))
+                self.update()
+                return
         views = [k for k, _ in self._available_views()]
         if len(views) <= 1:
             return
-        dy = e.angleDelta().y()
-        if dy == 0:
+        delta = dx if abs(dx) > abs(dy) else dy
+        if delta == 0:
             return
         now = time.monotonic()
-        if now - self._wheel_last > 0.6 or (dy > 0) != (self._wheel_acc > 0):
+        if now - self._wheel_last > 0.6 or (delta > 0) != (self._wheel_acc > 0):
             self._wheel_acc = 0.0                 # a fresh gesture, or a change of direction
         self._wheel_last = now
-        self._wheel_acc += dy
+        self._wheel_acc += delta
         if abs(self._wheel_acc) < 300:           # 2.5 wheel notches (or a firm swipe) per view
             return
         if now - getattr(self, "_wheel_switched", 0.0) < 0.25:
@@ -4512,7 +5074,7 @@ class Overlay(QWidget):
         self._wheel_switched = now
         self._wheel_acc = 0.0
         cur = self._pill_view if self._pill_view in views else "assistant"
-        step = -1 if dy > 0 else 1
+        step = -1 if delta > 0 else 1
         nxt = views[(views.index(cur) + step) % len(views)]
         self._switch_view(nxt)
 
@@ -4763,7 +5325,7 @@ class Overlay(QWidget):
         pop.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         pop.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         pop.setStyleSheet(
-            "QToolTip { background: #16102b; color: #e6e6ee; border: 1px solid rgba(255,255,255,40); "
+            "QToolTip { background: #000000; color: #e6e6ee; border: 1px solid rgba(255,255,255,40); "
             "border-radius: 6px; padding: 4px 8px; font-size: 11px; }"
         )
         outer = QVBoxLayout(pop)
@@ -4771,7 +5333,7 @@ class Overlay(QWidget):
         card = QFrame(pop)
         card.setObjectName("widgets_card")
         card.setStyleSheet(
-            "QFrame#widgets_card { background: rgba(10, 1, 28, 252); "
+            "QFrame#widgets_card { background: rgba(0, 0, 0, 254); "
             "border: 1px solid rgba(255,255,255,26); border-radius: 14px; }"
         )
         cv = QVBoxLayout(card)
@@ -4810,10 +5372,35 @@ class Overlay(QWidget):
             return fallback
 
     # ---- Top-edge Drag & Drop (Drop Shelf) -----------------------------------
+    def _classify_drag(self, md) -> str:
+        if md and md.hasUrls():
+            for u in md.urls():
+                lf = (u.toLocalFile() or "").lower()
+                if lf.endswith((".pdf", ".epub", ".txt", ".md", ".docx")):
+                    return "book"
+                if lf.endswith((".png", ".jpg", ".jpeg", ".webp", ".bmp")):
+                    return "image"
+            return "file"
+        return "text"
+
+    def _zone_for_x(self, x: float) -> str:
+        rect = self._current_rect()
+        x0, right = rect.left() + ds.PAD_X, rect.right() - ds.PAD_X
+        w = max(1.0, right - x0)
+        frac = (x - x0) / w
+        if frac < 0.33:
+            return "shelf"
+        if frac < 0.66:
+            return "reader" if self._drag_kind in ("book", "text") else "summarize"
+        return "vision" if self._drag_kind == "image" else "read_aloud"
+
     def dragEnterEvent(self, e):
         md = e.mimeData()
         if md and (md.hasUrls() or md.hasText()) and not self._widget_hidden("shelf"):
             e.acceptProposedAction()
+            self._peek_mode = False
+            self._drag_kind = self._classify_drag(md)
+            self._drag_zone = self._zone_for_x(e.position().x())
             self._shelf_drag_over = True
             self.tuck_timer.stop()
             if self.tucked:
@@ -4824,6 +5411,14 @@ class Overlay(QWidget):
         else:
             e.ignore()
 
+    def dragMoveEvent(self, e):
+        if self._shelf_drag_over:
+            z = self._zone_for_x(e.position().x())
+            if z != self._drag_zone:
+                self._drag_zone = z
+                self.update()
+            e.acceptProposedAction()
+
     def dragLeaveEvent(self, e):
         self._shelf_drag_over = False
         self._measure_target_size()
@@ -4832,6 +5427,7 @@ class Overlay(QWidget):
 
     def dropEvent(self, e):
         self._shelf_drag_over = False
+        zone = self._zone_for_x(e.position().x())
         md = e.mimeData()
         items: list[dict] = []
         if md:
@@ -4848,5 +5444,6 @@ class Overlay(QWidget):
             e.acceptProposedAction()
             self._pill_view = "shelf"
             self.shelf_dropped.emit(items)
+            self.shelf_zone_dropped.emit(items, zone)
         self._measure_target_size()
         self.update()

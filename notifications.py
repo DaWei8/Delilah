@@ -16,6 +16,63 @@ import config
 
 _DBUS_MONITOR = shutil.which("dbus-monitor")
 _STRING_RE = re.compile(r'^\s{3}string "(.*)"\s*$')
+_SENDER_BUS_RE = re.compile(r"sender=(:[0-9.]+)")
+_BUS_PID_CACHE: dict[str, tuple[int, list[int], str, float]] = {}
+
+
+def _resolve_bus_sender(bus_name: str) -> tuple[int, list[int], str]:
+    """Resolve a D-Bus unique sender name (e.g. ':1.184') to (pid, ancestor_pids, comm_name)."""
+    if not bus_name:
+        return 0, [], ""
+    now = time.time()
+    cached = _BUS_PID_CACHE.get(bus_name)
+    if cached and (now - cached[3]) < 120.0:
+        return cached[0], cached[1], cached[2]
+    pid = 0
+    if shutil.which("gdbus"):
+        try:
+            out = subprocess.run(
+                [
+                    "gdbus", "call", "--session",
+                    "--dest", "org.freedesktop.DBus",
+                    "--object-path", "/org/freedesktop/DBus",
+                    "--method", "org.freedesktop.DBus.GetConnectionUnixProcessID",
+                    bus_name,
+                ],
+                capture_output=True, text=True, timeout=0.5,
+            ).stdout
+            m = re.search(r"(\d+)", out)
+            if m:
+                pid = int(m.group(1))
+        except Exception:
+            pid = 0
+    pids: list[int] = []
+    comm = ""
+    cur = pid
+    for _ in range(6):
+        if cur <= 1:
+            break
+        pids.append(cur)
+        try:
+            with open(f"/proc/{cur}/stat", "rb") as f:
+                st = f.read(320)
+            lp, rp = st.find(b"("), st.rfind(b")")
+            if lp >= 0 and rp > lp:
+                c_name = st[lp + 1:rp].decode("utf-8", "replace").strip()
+                if c_name and c_name not in ("notify-send", "sh", "bash", "python", "python3", "gdbus") and not comm:
+                    comm = c_name
+                ppid = int(st[rp + 2:].split()[1])
+                if ppid <= 1 or ppid == cur:
+                    break
+                cur = ppid
+            else:
+                break
+        except Exception:
+            break
+    if len(_BUS_PID_CACHE) > 128:
+        _BUS_PID_CACHE.clear()
+    _BUS_PID_CACHE[bus_name] = (pid, pids, comm, now)
+    return pid, pids, comm
 
 _IGNORED_APPS = {
     "delilah",
@@ -82,6 +139,7 @@ class NotificationWatcher:
                     bufsize=1,
                 )
                 in_call = False
+                sender_bus = ""
                 top_strings: list[str] = []
                 cur_str: list[str] | None = None
                 for raw in self._proc.stdout:
@@ -90,6 +148,8 @@ class NotificationWatcher:
                     line = raw.rstrip("\r\n")
                     if line.startswith("method call ") and "member=Notify" in line:
                         in_call = True
+                        m_sb = _SENDER_BUS_RE.search(line)
+                        sender_bus = m_sb.group(1) if m_sb else ""
                         top_strings = []
                         cur_str = None
                         continue
@@ -106,6 +166,7 @@ class NotificationWatcher:
                                     app=top_strings[0],
                                     summary=top_strings[2],
                                     body=top_strings[3],
+                                    sender_bus=sender_bus,
                                 )
                         else:
                             cur_str.append(line)
@@ -120,6 +181,7 @@ class NotificationWatcher:
                                     app=top_strings[0],
                                     summary=top_strings[2],
                                     body=top_strings[3],
+                                    sender_bus=sender_bus,
                                 )
                         else:
                             cur_str = [rest]
@@ -131,7 +193,7 @@ class NotificationWatcher:
             if not self._stop.is_set():
                 time.sleep(2.0)
 
-    def _handle(self, app: str, summary: str, body: str):
+    def _handle(self, app: str, summary: str, body: str, sender_bus: str = ""):
         app_clean = app.strip()
         summary_clean = summary.strip()
         body_clean = body.strip()
@@ -149,11 +211,15 @@ class NotificationWatcher:
         if len(self._seen) > 100:
             self._seen = {k: ts for k, ts in self._seen.items() if now - ts < 60.0}
 
+        pid, pids, source_comm = _resolve_bus_sender(sender_bus)
         item = {
             "ts": now,
             "app": app_clean,
             "summary": summary_clean,
             "body": body_clean,
+            "pid": pid,
+            "pids": pids,
+            "source_comm": source_comm,
         }
         self.recent.append(item)
         print(f"[notif] app={app_clean!r} summary={summary_clean!r} body={body_clean[:80]!r}", flush=True)
@@ -291,6 +357,11 @@ def set_notification_mode(mode: str) -> str:
     try:
         import store
         store.set_setting("notification_mode", m)
+    except Exception:
+        pass
+    try:
+        import quiet
+        threading.Thread(target=quiet.sync_banners, daemon=True).start()
     except Exception:
         pass
     return m
@@ -557,6 +628,9 @@ class NotificationCoordinator:
             self._pending_read.append(rec)
         if self.offer_notif_fn and mode != "ignore_all" and not (focus and fast_urgency == "normal"):
             try:
+                import quiet
+                if quiet.pill_owns_banners():
+                    quiet.dismiss_active_banner()
                 self.offer_notif_fn({
                     "id": nid,
                     "app": app_name,
@@ -565,6 +639,9 @@ class NotificationCoordinator:
                     "summary": summary,
                     "body": body,
                     "urgency": fast_urgency,
+                    "pid": item.get("pid", 0),
+                    "pids": item.get("pids") or [],
+                    "source_comm": item.get("source_comm", ""),
                 })
             except Exception:
                 pass
@@ -931,6 +1008,136 @@ def clear_gnome_notifications() -> int | None:
     except Exception:
         pass
     return None
+
+
+def open_notification_source(info: dict, open_hub_fn=None) -> tuple[bool, str]:
+    """Activate or launch the exact app, window, or URL that generated `info`."""
+    import os
+    import sys
+    if not isinstance(info, dict):
+        return False, ""
+
+    if info.get("kind") == "money" and callable(open_hub_fn):
+        open_hub_fn("money")
+        return True, "Finance"
+
+    gmail_url = (info.get("gmail_url") or "").strip()
+    if gmail_url:
+        if sys.platform == "win32" and hasattr(os, "startfile"):
+            os.startfile(gmail_url)  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", gmail_url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            subprocess.Popen(["xdg-open", gmail_url], start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True, "Mail"
+
+    app_name = (info.get("app") or "").strip()
+    summary = (info.get("summary") or "").strip()
+    body = (info.get("body") or "").strip()
+    sender = (info.get("sender") or "").strip()
+    platform = (info.get("platform") or "").strip()
+    source_comm = (info.get("source_comm") or "").strip()
+    pids = [int(p) for p in (info.get("pids") or []) if int(p or 0) > 1]
+    if not pids and int(info.get("pid") or 0) > 1:
+        pids = [int(info["pid"])]
+
+    # Prefer specific workspace/chat hint (e.g. "Agent finished: Make Voice Assistant Better" -> "Make Voice Assistant Better")
+    title_hint = body.split(":", 1)[1].strip() if (":" in body and len(body.split(":", 1)[1].strip()) >= 3) else (sender or summary or body[:40])
+
+    candidates: list[str] = []
+    for raw in (source_comm, app_name, summary, platform, sender):
+        c = (raw or "").strip()
+        if c and c.lower() not in ("notification", "message", "social", "unknown app") and c not in candidates:
+            candidates.append(c)
+
+    if sys.platform == "win32":
+        try:
+            import win_platform
+            for c in candidates:
+                if win_platform.focus_window_by_name(c):
+                    return True, c
+        except Exception:
+            pass
+    elif sys.platform == "darwin":
+        try:
+            import mac_platform
+            for c in candidates:
+                if mac_platform.focus_app(c):
+                    return True, c
+        except Exception:
+            pass
+    else:
+        # 1) Try native GNOME Shell notification activation if available
+        if shutil.which("gdbus"):
+            try:
+                r = subprocess.run(
+                    [
+                        "gdbus", "call", "--session",
+                        "--dest", "org.delilah.Context",
+                        "--object-path", "/org/delilah/Context",
+                        "--method", "org.delilah.Context.ActivateNotification",
+                        app_name, summary[:120], body[:160],
+                    ],
+                    capture_output=True, text=True, timeout=0.8,
+                )
+                if r.returncode == 0 and "true" in r.stdout.lower():
+                    return True, app_name or summary or "app"
+            except Exception:
+                pass
+
+        # 2) Raise exact open window by D-Bus sender PID chain and/or WM_CLASS + title hint
+        try:
+            import apps as _apps
+            for p in pids:
+                if _apps._raise_window(pid=p, wm_class=source_comm or app_name or summary, hint=title_hint):
+                    return True, app_name or summary or source_comm
+            for c in candidates:
+                low_c = c.lower()
+                variants = [low_c, low_c.split()[0]]
+                if "whatsapp" in low_c:
+                    variants.insert(0, "whatsapp")
+                elif "telegram" in low_c:
+                    variants.insert(0, "telegram")
+                elif "chrome" in low_c:
+                    variants.insert(0, "chrome")
+                elif "brave" in low_c:
+                    variants.insert(0, "brave")
+                for v in dict.fromkeys(v for v in variants if len(v) >= 2):
+                    if _apps._raise_window(pid=0, wm_class=v, hint=title_hint):
+                        return True, c
+        except Exception:
+            pass
+
+    # 3) If no open window matched and notification carries a URL, open the URL
+    url = (info.get("url") or "").strip()
+    if url:
+        if sys.platform == "win32" and hasattr(os, "startfile"):
+            os.startfile(url)  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            subprocess.Popen(["xdg-open", url], start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True, url
+
+    # 4) Launch or focus via Delilah's AppIndex
+    try:
+        import apps as _apps
+        idx = _apps.AppIndex()
+        for c in candidates:
+            hit, score = idx.find(c)
+            if hit and score >= 82:
+                if not _apps.focus_running_app(hit):
+                    hit.launch()
+                return True, hit.name
+    except Exception:
+        pass
+
+    if platform == "email" and callable(open_hub_fn):
+        open_hub_fn("inbox")
+        return True, "Inbox"
+    return False, ""
 
 
 def format_for_speech(item: dict, max_chars: int = 200) -> str:
