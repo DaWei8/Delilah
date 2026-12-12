@@ -211,7 +211,7 @@ _WIN_SCHEMES = {
 def _mac_pmset() -> dict:
     """{'lowpowermode': '0'|'1', 'powermode': '0'|'1'|'2'} for the active power source (keys the Mac lacks are absent)."""
     try:
-        out = subprocess.run(["pmset", "-g"], capture_output=True, text=True, timeout=3).stdout
+        out = subprocess.run(["pmset", "-g"], capture_output=True, text=True, timeout=3).stdout or ""
     except Exception:
         return {}
     return dict(re.findall(r"^\s*(lowpowermode|powermode)\s+(\d+)", out, re.M))
@@ -220,7 +220,7 @@ def _mac_pmset() -> dict:
 def _win_powercfg(*args: str) -> str:
     try:
         return subprocess.run(["powercfg", *args], capture_output=True, text=True, timeout=5,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout or ""
     except Exception:
         return ""
 
@@ -280,8 +280,8 @@ def _set_profile_mac(name: str) -> str:
     except Exception as e:
         return str(e)
     if r.returncode != 0:
-        return "Power mode not changed." if "cancel" in (r.stderr or "").lower() else \
-            (r.stderr.strip() or "macOS refused the change.")
+        err = r.stderr or ""
+        return "Power mode not changed." if "cancel" in err.lower() else (err.strip() or "macOS refused the change.")
     if profile() != name:
         return f"This Mac doesn't offer {PROFILE_NAMES[name].lower()} mode."
     return ""
