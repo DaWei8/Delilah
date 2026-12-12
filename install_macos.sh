@@ -65,13 +65,18 @@ detect_macos_proxy() {
             export all_proxy="$ALL_PROXY"
         fi
     fi
+    # If an HTTP(S) proxy is active, clear SOCKS all_proxy so Python httpx/huggingface_hub never demands socksio
+    if [[ -n "${https_proxy:-}${HTTPS_PROXY:-}" ]]; then
+        unset all_proxy ALL_PROXY
+    fi
     if [[ -n "${https_proxy:-}" ]]; then
-        echo "    Detected macOS system proxy: ${https_proxy}"
+        echo "    Using HTTP(S) proxy: ${https_proxy}"
     elif [[ -n "${ALL_PROXY:-}" ]]; then
         echo "    Detected macOS SOCKS proxy: ${ALL_PROXY}"
     fi
 }
 detect_macos_proxy
+export HOMEBREW_NO_AUTO_UPDATE=1
 
 # 1. Ensure Xcode Command Line Tools + Homebrew + Python 3.11 + PortAudio + FFmpeg + CMake
 if [[ -x /opt/homebrew/bin/brew ]]; then
@@ -95,11 +100,17 @@ if ! command -v brew >/dev/null 2>&1; then
 fi
 
 echo "==> Checking system dependencies (python@3.11, portaudio, ffmpeg, cmake)..."
-for pkg in python@3.11 portaudio ffmpeg cmake; do
+# Note: On macOS Tahoe (26+), `brew install python@3.11` pours the bottle cleanly but its sandboxed
+# `ensurepip` postinstall step can return exit code 1 due to `platform.mac_ver()` returning '' inside
+# pip's vendored truststore. Tolerate non-zero postinstall when the bottle itself installed cleanly.
+brew list python@3.11 >/dev/null 2>&1 || brew install python@3.11 || true
+for pkg in portaudio ffmpeg cmake; do
     brew list "$pkg" >/dev/null 2>&1 || brew install "$pkg"
 done
 
-PY_BIN="$(brew --prefix python@3.11)/bin/python3.11"
+PY_BIN="$(brew --prefix python@3.11 2>/dev/null)/bin/python3.11"
+[[ -x "$PY_BIN" ]] || PY_BIN="/opt/homebrew/opt/python@3.11/bin/python3.11"
+[[ -x "$PY_BIN" ]] || PY_BIN="/usr/local/opt/python@3.11/bin/python3.11"
 [[ -x "$PY_BIN" ]] || PY_BIN="$(command -v python3)"
 echo "    Python: $PY_BIN ($("$PY_BIN" --version 2>&1))"
 
@@ -128,12 +139,37 @@ else
     echo "    Installed to: $INSTALL_DIR"
 fi
 
-# 3. Create .venv & install verified macOS wheels (always call `python -m pip`, never `bin/pip` shebang)
+# 3. Create .venv (--without-pip first so we inject the macOS Tahoe `platform.mac_ver()` .pth fix
+#    before `ensurepip` & `pip` load `pip._vendor.truststore` and `packaging.tags`)
 VENV_DIR="$INSTALL_DIR/.venv"
 VENV_PY="$VENV_DIR/bin/python"
 if [[ ! -x "$VENV_PY" ]]; then
     echo "==> Creating virtual environment..."
-    "$PY_BIN" -m venv "$VENV_DIR"
+    "$PY_BIN" -m venv --without-pip "$VENV_DIR"
+fi
+
+SITE_PKGS="$("$VENV_PY" -c 'import site; print([p for p in site.getsitepackages() if "site-packages" in p][0])')"
+mkdir -p "$SITE_PKGS"
+cat > "$SITE_PKGS/_delilah_macos_fix.py" <<'PYFIX'
+import platform
+import subprocess
+
+if not platform.mac_ver()[0]:
+    try:
+        _v = subprocess.check_output(
+            ["/usr/bin/sw_vers", "-productVersion"], text=True, stderr=subprocess.DEVNULL, timeout=2
+        ).strip()
+    except Exception:
+        _v = ""
+    _v = _v if (_v and _v[0].isdigit()) else "15.0"
+    _m = platform.machine() or "arm64"
+    platform.mac_ver = lambda release=_v, versioninfo=("", "", ""), machine=_m: (release, versioninfo, machine)
+PYFIX
+echo "import _delilah_macos_fix" > "$SITE_PKGS/_delilah_macos_fix.pth"
+
+if ! "$VENV_PY" -m pip --version >/dev/null 2>&1; then
+    echo "==> Bootstrapping pip..."
+    "$VENV_PY" -m ensurepip --upgrade --default-pip
 fi
 
 echo "==> Upgrading pip, setuptools, and wheel..."
