@@ -15,11 +15,16 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
 
 HOME = str(Path.home())
+
+
+def root_path() -> str:
+    return Path.home().anchor or "/"
 CACHE = paths.cache("disk_scan.json")
 SCAN_MIN_MB = 50
 SCAN_ROOTS = [HOME, "/usr", "/var", "/opt", "/snap", "/boot", "/srv", "/tmp", "/root"]
@@ -49,8 +54,8 @@ def _expand(p: str) -> str:
     return os.path.expanduser(p)
 
 
-def usage(path: str = "/") -> dict:
-    u = shutil.disk_usage(path)
+def usage(path: str = "") -> dict:
+    u = shutil.disk_usage(path or root_path())
     # like `df`: space reserved for the system counts as unavailable, not free
     return {"total": u.total, "used": u.used, "free": u.free,
             "pct": round(100 * u.used / max(1, u.used + u.free))}
@@ -70,27 +75,74 @@ def last_scan() -> dict | None:
     return cached(max_age=float("inf"))
 
 
+def _python_scan(roots: list[str], cancel_ev: threading.Event | None, timeout: float, t0: float) -> tuple[dict[str, int], set[str]]:
+    """Cross-platform os.scandir fallback for Windows and macOS (where GNU `du --threshold` is unavailable)."""
+    min_bytes = SCAN_MIN_MB << 20
+    entries: dict[str, int] = {}
+    big_files: set[str] = set()
+
+    def _walk_dir(dpath: str, depth: int) -> int:
+        if (cancel_ev is not None and cancel_ev.is_set()) or (time.time() - t0 > timeout) or depth > 16:
+            return 0
+        total = 0
+        try:
+            with os.scandir(dpath) as it:
+                for ent in it:
+                    try:
+                        if ent.is_symlink():
+                            continue
+                        if ent.is_dir(follow_symlinks=False):
+                            total += _walk_dir(ent.path, depth + 1)
+                        elif ent.is_file(follow_symlinks=False):
+                            sz = ent.stat(follow_symlinks=False).st_size
+                            total += sz
+                            if sz >= min_bytes:
+                                p_norm = ent.path.replace("\\", "/")
+                                entries[p_norm] = sz
+                                big_files.add(p_norm)
+                    except OSError:
+                        continue
+        except OSError:
+            return 0
+        if total >= min_bytes:
+            entries[dpath.replace("\\", "/")] = total
+        return total
+
+    for r in roots:
+        _walk_dir(r, 0)
+    return entries, big_files
+
+
 def scan(cancel_ev: threading.Event | None = None, timeout: float = 600) -> dict:
     """Run one read-only scan (low CPU and disk priority) and cache it. ~1 minute on a full disk."""
     with _lock:
-        roots = [r for r in SCAN_ROOTS if os.path.isdir(r)]
-        cmd = ["nice", "-n", "19"] + (["ionice", "-c", "3"] if shutil.which("ionice") else []) + \
-              ["du", "-x", "-k", "-a", f"--threshold={SCAN_MIN_MB}M"] + roots
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        entries: dict[str, int] = {}
         t0 = time.time()
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            if (cancel_ev is not None and cancel_ev.is_set()) or time.time() - t0 > timeout:
-                proc.kill()
-                break
-            kb, _, path = line.rstrip("\n").partition("\t")
-            if kb.isdigit() and path:
-                entries[path] = int(kb) * 1024
-        proc.wait()
-        files = {p for p in entries if os.path.isfile(p) and not os.path.islink(p)}
+        if sys.platform.startswith("linux") and shutil.which("du"):
+            roots = [r for r in SCAN_ROOTS if os.path.isdir(r)]
+            prefix = (["nice", "-n", "19"] if shutil.which("nice") else []) + (
+                ["ionice", "-c", "3"] if shutil.which("ionice") else []
+            )
+            cmd = prefix + ["du", "-x", "-k", "-a", f"--threshold={SCAN_MIN_MB}M"] + roots
+            proc = subprocess.Popen(
+                cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True
+            )
+            entries: dict[str, int] = {}
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                if (cancel_ev is not None and cancel_ev.is_set()) or time.time() - t0 > timeout:
+                    proc.kill()
+                    break
+                kb, _, path = line.rstrip("\n").partition("\t")
+                if kb.isdigit() and path:
+                    entries[path] = int(kb) * 1024
+            proc.wait()
+            files = {p for p in entries if os.path.isfile(p) and not os.path.islink(p)}
+        else:
+            roots = [HOME] if os.path.isdir(HOME) else [root_path()]
+            entries, files = _python_scan(roots, cancel_ev, timeout, t0)
+            roots = [r.replace("\\", "/") for r in roots]
         data = {"t": time.time(), "secs": round(time.time() - t0, 1), "roots": roots,
-                "entries": entries, "files": sorted(files), "snaps": _old_snaps(), "usage": usage("/"),
+                "entries": entries, "files": sorted(files), "snaps": _old_snaps(), "usage": usage(),
                 "partial": bool(cancel_ev is not None and cancel_ev.is_set())}
         CACHE.parent.mkdir(parents=True, exist_ok=True)
         tmp = CACHE.with_suffix(".tmp")
@@ -101,6 +153,8 @@ def scan(cancel_ev: threading.Event | None = None, timeout: float = 600) -> dict
 
 def _old_snaps() -> list[dict]:
     """Disabled (older, kept-as-backup) snap revisions and their file sizes. Read-only."""
+    if not sys.platform.startswith("linux") or not shutil.which("snap"):
+        return []
     out = []
     try:
         res = subprocess.run(["snap", "list", "--all"], capture_output=True, text=True, timeout=15)
@@ -187,7 +241,7 @@ def pretty(path: str) -> str:
 
 
 def spoken_summary(data: dict) -> str:
-    u = usage("/")
+    u = usage()
     top = [k for k in children(data, HOME) if not k.get("rest")][:4]
     cats = categories(data)[:3]
     msg = f"Your disk is {u['pct']}% full, with {fmt(u['free'])} free of {fmt(u['total'])}. "
