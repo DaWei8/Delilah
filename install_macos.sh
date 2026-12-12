@@ -231,6 +231,7 @@ make_app() {
   <key>CFBundleExecutable</key><string>launch</string>
   <key>CFBundleIdentifier</key><string>com.delilah.$(echo "$app_name" | tr '[:upper:] ' '[:lower:]-')</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleIconFile</key><string>Delilah</string>
   <key>LSUIElement</key><false/>
   <key>NSMicrophoneUsageDescription</key><string>Delilah listens locally for your wake word and voice commands.</string>
 </dict></plist>
@@ -255,6 +256,8 @@ SH
 
 make_app "Delilah" "assistant.py"
 make_app "Delilah Hub" "hub.py"
+echo "==> Adding app icons..."
+bash "$INSTALL_DIR/tools/mac_icons.sh" "$INSTALL_DIR" || echo "    (icons skipped; run: bash \"$INSTALL_DIR/tools/mac_icons.sh\")"
 
 # 6. Install launchd LaunchAgent for automatic startup on login
 AGENT_DIR="$HOME/Library/LaunchAgents"
