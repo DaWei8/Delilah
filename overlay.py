@@ -4452,9 +4452,12 @@ class Overlay(QWidget):
         hlth = f"Health {pw['health']}%  ·  " if pw.get("health") else ""
         ds.text(p, QRectF(x0, top + 63, right - x0, 16), f"{hlth}Top CPU: {self._app_name(hog)}", "caption", ds.INK["3"])
         cur_prof = pw.get("profile") or "balanced"
+        offered = set(pw.get("profiles") or [])
         by = top + 85
         x = x0
         for pk, pl in (("power-saver", "Saver"), ("balanced", "Balanced"), ("performance", "Performance")):
+            if offered and pk not in offered:
+                continue                       # e.g. MacBook Air: no High Power Mode
             w = ds.text_w(pl, "caption") + 28
             self._sbtn(p, QRectF(x, by, w, 28), "power", f"prof_{pk}", pl,
                        kind="accent" if cur_prof == pk else "soft", accent=col if cur_prof == pk else accent, payload=pk)

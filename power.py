@@ -120,7 +120,7 @@ def status() -> dict:
             "cycles": None,
             "limit_start": None,
             "limit_end": None,
-            "profile": "balanced",
+            "profile": profile() or "balanced",
             "vendor": "",
             "model": "",
             "technology": "",
@@ -199,7 +199,44 @@ def defer_heavy() -> bool:
 
 
 # ------------------------------------------------------------------ power modes
+# macOS: Low Power Mode / High Power Mode through `pmset` (changing them needs an admin password).
+# Windows: the built-in power plans through `powercfg`. Linux: power-profiles-daemon (`powerprofilesctl`).
+_WIN_SCHEMES = {
+    "power-saver": "a1841308-3541-4fab-bc81-f71556f20b4a",
+    "balanced": "381b4222-f694-41f0-9685-ff5bb260df2e",
+    "performance": "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+}
+
+
+def _mac_pmset() -> dict:
+    """{'lowpowermode': '0'|'1', 'powermode': '0'|'1'|'2'} for the active power source (keys the Mac lacks are absent)."""
+    try:
+        out = subprocess.run(["pmset", "-g"], capture_output=True, text=True, timeout=3).stdout
+    except Exception:
+        return {}
+    return dict(re.findall(r"^\s*(lowpowermode|powermode)\s+(\d+)", out, re.M))
+
+
+def _win_powercfg(*args: str) -> str:
+    try:
+        return subprocess.run(["powercfg", *args], capture_output=True, text=True, timeout=5,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    except Exception:
+        return ""
+
+
 def profile() -> str:
+    import sys as _sys
+    if _sys.platform == "darwin":
+        v = _mac_pmset()
+        if not v:
+            return ""
+        if v.get("lowpowermode") == "1" or v.get("powermode") == "1":
+            return "power-saver"
+        return "performance" if v.get("powermode") == "2" else "balanced"
+    if _sys.platform == "win32":
+        out = _win_powercfg("/getactivescheme").lower()
+        return next((k for k, g in _WIN_SCHEMES.items() if g in out), "balanced" if out else "")
     if not shutil.which("powerprofilesctl"):
         return ""
     try:
@@ -210,6 +247,15 @@ def profile() -> str:
 
 def profiles() -> list[str]:
     """Power modes this machine offers, saver first."""
+    import sys as _sys
+    if _sys.platform == "darwin":
+        v = _mac_pmset()
+        have = (["power-saver", "balanced"] if "lowpowermode" in v else []) + \
+               (["performance"] if "powermode" in v else [])
+        return [p for p in PROFILES if p in have]
+    if _sys.platform == "win32":
+        out = _win_powercfg("/list").lower()
+        return [p for p in PROFILES if _WIN_SCHEMES[p] in out]
     if not shutil.which("powerprofilesctl"):
         return []
     try:
@@ -220,12 +266,43 @@ def profiles() -> list[str]:
     return [p for p in PROFILES if p in have]
 
 
+def _set_profile_mac(name: str) -> str:
+    has_pm = "powermode" in _mac_pmset()
+    cmd = {
+        "power-saver": "pmset -a lowpowermode 1",
+        "balanced": "pmset -a lowpowermode 0" + ("; pmset -a powermode 0" if has_pm else ""),
+        "performance": "pmset -a lowpowermode 0; pmset -a powermode 2",
+    }[name]
+    script = (f'do shell script "{cmd}" with administrator privileges '
+              f'with prompt "Delilah wants to switch your Mac to {PROFILE_NAMES[name].lower()} mode."')
+    try:
+        r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=120)
+    except Exception as e:
+        return str(e)
+    if r.returncode != 0:
+        return "Power mode not changed." if "cancel" in (r.stderr or "").lower() else \
+            (r.stderr.strip() or "macOS refused the change.")
+    if profile() != name:
+        return f"This Mac doesn't offer {PROFILE_NAMES[name].lower()} mode."
+    return ""
+
+
 def set_profile(name: str) -> str:
     """Switch the system power mode. Returns "" on success, else why not."""
+    import sys as _sys
     if name not in PROFILES:
         return "I don't know that power mode."
     if name not in profiles():
         return f"This computer doesn't offer {PROFILE_NAMES[name].lower()} mode."
+    if _sys.platform == "darwin":
+        return _set_profile_mac(name)
+    if _sys.platform == "win32":
+        try:
+            r = subprocess.run(["powercfg", "/setactive", _WIN_SCHEMES[name]], capture_output=True, text=True,
+                               timeout=5, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except Exception as e:
+            return str(e)
+        return "" if r.returncode == 0 else (r.stderr.strip() or r.stdout.strip() or "Windows refused the change.")
     try:
         r = subprocess.run(["powerprofilesctl", "set", name], capture_output=True, text=True, timeout=5)
     except Exception as e:
