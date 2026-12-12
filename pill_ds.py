@@ -36,7 +36,7 @@ INK = {                               # text on the dark glass
     "4": QColor(246, 248, 252, 70),   # disabled / hairlines on text
 }
 SURFACE = {
-    "base": QColor(10, 1, 28),
+    "base": QColor(0, 0, 0),
     "raised": QColor(255, 255, 255, 14),
     "raised_hover": QColor(255, 255, 255, 26),
     "hairline": QColor(255, 255, 255, 22),
@@ -123,14 +123,14 @@ class Spring:
         self.k, self.c = stiffness, damping
 
     def step(self, dt: float) -> bool:
-        """Advance; returns True while still moving."""
-        dt = min(dt, 1 / 20)
-        for _ in range(2):                         # two half steps: stable at 30 fps
-            h = dt / 2
+        """Advance with 4 symplectic sub-steps for rock-solid sub-pixel smoothness at 60 fps."""
+        dt = min(max(0.0005, dt), 1 / 18)
+        h = dt * 0.25
+        for _ in range(4):
             a = self.k * (self.target - self.x) - self.c * self.v
             self.v += a * h
             self.x += self.v * h
-        if abs(self.target - self.x) < 0.15 and abs(self.v) < 2.0:
+        if abs(self.target - self.x) < 0.03 and abs(self.v) < 0.35:
             self.x, self.v = self.target, 0.0
             return False
         return True

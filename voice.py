@@ -788,6 +788,16 @@ def set_voice(name: str) -> bool:
     return True
 
 
+_last_playback_end_ts = 0.0
+
+
+def time_since_playback_end() -> float:
+    """Seconds elapsed since speaker playback most recently completed."""
+    if _last_playback_end_ts <= 0.0:
+        return 999.0
+    return max(0.0, time.monotonic() - _last_playback_end_ts)
+
+
 def is_speaking() -> bool:
     """True while Delilah is synthesizing, speaking, or within the room-echo tail window."""
     if _synthesizing > 0:
@@ -1497,26 +1507,45 @@ def _speak_pocket_stream(clauses_iter, display_text: str = "", on_done=None, on_
             except Exception:
                 pass
             if not aborted and not _stream_abort_ev.is_set():
-                # Wait for remaining buffered samples in PipeWire + room-echo tail
+                # Wait for remaining buffered samples in PipeWire + room-echo tail (never cap at 10s!)
                 rem_play = (samples_written / sr) - (time.monotonic() - t_stream_start)
                 if rem_play > 0:
-                    end_p = time.monotonic() + min(rem_play, 10.0)
-                    while time.monotonic() < end_p and not _stream_abort_ev.is_set():
+                    end_p = time.monotonic() + min(rem_play, 180.0)
+                    while time.monotonic() < end_p and proc.poll() is None and not _stream_abort_ev.is_set():
                         time.sleep(max(0.0, min(0.04, end_p - time.monotonic())))
+                # Wait for paplay/pw-play to fully drain its hardware DAC buffer before releasing mic
+                wait_end = time.monotonic() + 15.0
+                while proc.poll() is None and not _stream_abort_ev.is_set() and time.monotonic() < wait_end:
+                    time.sleep(0.03)
+                if proc.poll() is None:
+                    try:
+                        proc.terminate()
+                    except Exception:
+                        pass
                 set_audio_levels([0.0, 0.0, 0.0, 0.0])
-                rc = proc.wait(timeout=3.0)
+                rc = proc.poll()
                 _record_spoken(display_text)
-                aborted = aborted or (rc != 0) or _stream_abort_ev.is_set()
+                aborted = aborted or (rc not in (0, None)) or _stream_abort_ev.is_set()
+            else:
+                if proc.poll() is None:
+                    try:
+                        proc.terminate()
+                    except Exception:
+                        pass
+                _record_spoken(display_text)
+            global _last_playback_end_ts
+            _last_playback_end_ts = time.monotonic()
             if not aborted:
                 if pcm_record and cache_path is not None and not _stream_abort_ev.is_set():
                     _save_tts_cache(cache_path, pcm_record, sr)
-                _speaking_until = time.time() + 0.35
-                time.sleep(0.35)
+                _speaking_until = time.time() + 0.65
+                time.sleep(0.65)
             else:
-                _speaking_until = 0.0
+                _speaking_until = time.time() + 0.35
     except Exception as e:
         print(f"[voice] stream error: {e}", flush=True)
-        _speaking_until = 0.0
+        _record_spoken(display_text)
+        _speaking_until = time.time() + 0.35
     finally:
         _playback_started_at = 0.0
         set_audio_levels([0.0, 0.0, 0.0, 0.0])
@@ -1626,8 +1655,8 @@ def _speak_blocking(text: str = "", spoken: str = "", on_done=None, on_start=Non
         _record_spoken(text or spoken)
         aborted = (rc != 0)
         if not aborted:
-            _speaking_until = time.time() + 0.35
-            time.sleep(0.35)
+            _speaking_until = time.time() + 0.65
+            time.sleep(0.65)
         else:
             _speaking_until = 0.0
     except Exception:

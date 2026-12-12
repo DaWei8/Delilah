@@ -426,7 +426,10 @@ class Brain:
             )
             return instr, "Reading page…", 0.1, 110
         if mode == "explain":
-            return "Explain this clearly in 2 short spoken sentences.", "Explaining…", 0.1, 120
+            return (
+                "Briefly explain what this is, what it means, or why it matters in 2 short plain spoken sentences. "
+                "Do not just repeat the input text verbatim."
+            ), "Explaining…", 0.25, 130
         if mode == "draft":
             instr = (
                 "You are drafting a message, reply, or letter on the user's behalf. "
@@ -450,10 +453,11 @@ class Brain:
             return instr, "Thinking…", 0.55, 180
         return "Summarize this in 1 to 2 short spoken sentences.", "Summarizing…", 0.1, 110
 
-    def summarize(self, text: str, mode: str = "summarize", cancel_ev=None) -> str:
+    def summarize(self, text: str, mode: str = "summarize", cancel_ev=None, silent: bool = False) -> str:
         """Concise 1-2 sentence spoken summary/explanation (Cloud Boost if configured, else local Qwen)."""
         instr, label, temp, max_toks = self._summarize_spec(mode)
-        self.status("thinking", label)
+        if not silent:
+            self.status("thinking", label)
         try:
             import cloud_llm
             ans = cloud_llm.summarize(text[:3000], instr, max_tokens=max_toks)
@@ -462,8 +466,9 @@ class Brain:
         except Exception:
             pass
         with self._acquire_lock(cancel_ev):
-            self._ensure()
-            self.status("thinking", label)
+            self._ensure(silent=silent)
+            if not silent:
+                self.status("thinking", label)
             out = self.llm.create_chat_completion(
                 messages=[{"role": "system", "content": instr + ("\n/no_think" if self.is_qwen3 else "")},
                           {"role": "user", "content": text[:2400]}],
@@ -536,10 +541,13 @@ class Brain:
             )
             # try/finally: the caller may stop early (sentence cap); without this, last_used stays
             # stale and the idle reaper unloads the model, losing its cached conversation prefix.
+            import cpu_governor
+            cpu_governor.reset_throttle_window()
             try:
                 for chunk in stream:
                     if cancel_ev is not None and cancel_ev.is_set():
                         break
+                    cpu_governor.throttle()
                     delta = ((chunk.get("choices") or [{}])[0].get("delta") or {}).get("content", "")
                     if delta:
                         yield delta
@@ -574,9 +582,12 @@ class Brain:
                 max_tokens=max_toks,
                 stream=True,
             )
+            import cpu_governor
+            cpu_governor.reset_throttle_window()
             for chunk in stream:
                 if cancel_ev is not None and cancel_ev.is_set():
                     break
+                cpu_governor.throttle()
                 delta = ((chunk.get("choices") or [{}])[0].get("delta") or {}).get("content", "")
                 if delta:
                     yield delta

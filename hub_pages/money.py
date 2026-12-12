@@ -669,6 +669,128 @@ class ProgressList(QWidget):
             p.setFont(_f(self, 12))
             p.setPen(_qc(C["bad"] if r.get("note_bad") else C["mute"]))
             _left(p, QRectF(6, y + 32 + self.bar_h + 3, w - 12, 18), r.get("note", ""))
+            if r.get("sub_note"):
+                p.setFont(_f(self, 11.5, QFont.Weight.DemiBold))
+                p.setPen(_qc(r.get("sub_color") or C["text"]))
+                _left(p, QRectF(6, y + 32 + self.bar_h + 21, w - 12, 18), r["sub_note"])
+
+
+class EarningsTargetCard(QWidget):
+    """Shows how much you need to make per day, per week, and per month across active saving plans &
+    financial goals, plus whether you have met your weekly financial goal."""
+
+    def __init__(self):
+        super().__init__()
+        self._ep: dict = {}
+        self.setFixedHeight(148)
+
+    def set_plan(self, ep: dict):
+        self._ep = ep or {}
+        has = bool(self._ep.get("has_goals"))
+        self.setVisible(has)
+        if has:
+            self.setFixedHeight(156 if self._ep.get("overhead_month", 0) > 0 else 140)
+        self.update()
+
+    def paintEvent(self, _):
+        ep = self._ep
+        if not ep.get("has_goals"):
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w = float(self.width())
+        gap = 8.0
+        tw = max(60.0, (w - 2 * gap) / 3.0)
+        box_h = 56.0
+        dark = _dark()
+
+        # 1) Three side-by-side target tiles: NEED / DAY, NEED / WEEK, NEED / MONTH
+        tiles = [
+            ("MAKE / DAY", ep.get("need_day", 0.0)),
+            ("MAKE / WEEK", ep.get("need_week", 0.0)),
+            ("MAKE / MONTH", ep.get("need_month", 0.0)),
+        ]
+        for idx, (lbl, val) in enumerate(tiles):
+            rx = idx * (tw + gap)
+            r = QRectF(rx, 0.0, tw, box_h)
+            p.setPen(QPen(_qc(C["line"]), 1.0))
+            p.setBrush(QColor(255, 255, 255, 11) if dark else QColor(0, 0, 0, 8))
+            p.drawRoundedRect(r, 10.0, 10.0)
+            p.setFont(_f(self, 10.0, QFont.Weight.DemiBold))
+            p.setPen(_qc(C["mute"]))
+            _left(p, QRectF(rx + 10, 7, tw - 16, 15), lbl)
+            disp_val = round(val) if abs(val) >= 100 else val
+            fig_full = _fmt(disp_val, "NGN", short=False)
+            f_val = _f(self, 15.0, QFont.Weight.Bold)
+            if QFontMetrics(f_val).horizontalAdvance(fig_full) > tw - 18:
+                fig_full = _fmt(val, "NGN", short=True)
+            p.setFont(f_val)
+            p.setPen(_qc(C["text"]))
+            _left(p, QRectF(rx + 10, 25, tw - 16, 24), fig_full)
+
+        # 2) Weekly financial goal verdict banner + progress bar
+        met = bool(ep.get("week_met"))
+        wt = float(ep.get("week_target") or 0.0)
+        wp = float(ep.get("week_progress") or 0.0)
+        pct = float(ep.get("week_pct") or 0.0)
+        accent_hex = C["good"] if (met or wt <= 0) else C["warn"]
+        ac = _qc(accent_hex)
+
+        by = box_h + 10.0
+        bh = float(self.height()) - by - 2.0
+        br = QRectF(0.0, by, w, bh)
+        bg = QColor(ac)
+        bg.setAlpha(28 if dark else 22)
+        bd = QColor(ac)
+        bd.setAlpha(110 if dark else 95)
+        p.setPen(QPen(bd, 1.0))
+        p.setBrush(bg)
+        p.drawRoundedRect(br, 10.0, 10.0)
+
+        head_l = (
+            "✓ Weekly financial goal met!"
+            if met else ("All financial goals reached!" if wt <= 0 else f"This week's goal · {pct * 100:.0f}%")
+        )
+        head_r = f"{_fmt(wp, 'NGN', short=True)} / {_fmt(wt, 'NGN', short=True)}" if wt > 0 else ""
+        p.setFont(_f(self, 12.5, QFont.Weight.DemiBold))
+        p.setPen(_qc(C["good"]) if (met or wt <= 0) else _qc(C["text"]))
+        rw = QFontMetrics(_f(self, 12.0, QFont.Weight.Medium)).horizontalAdvance(head_r) + 8 if head_r else 0
+        _left(p, QRectF(12, by + 7, w - 24 - rw, 18), head_l)
+        if head_r:
+            p.setFont(_f(self, 12.0, QFont.Weight.Medium))
+            p.setPen(_qc(C["dim"]))
+            _right(p, QRectF(12, by + 7, w - 24, 18), head_r)
+
+        bar = QRectF(12, by + 30, w - 24, 7.0)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(255, 255, 255, 26) if dark else QColor(0, 0, 0, 22))
+        p.drawRoundedRect(bar, 3.5, 3.5)
+        fill_pct = 1.0 if wt <= 0 else max(0.0, min(1.0, pct))
+        if fill_pct > 0:
+            p.setBrush(ac)
+            p.drawRoundedRect(QRectF(bar.left(), bar.top(), max(7.0, bar.width() * fill_pct), 7.0), 3.5, 3.5)
+
+        if wt <= 0:
+            sub = "Every target-date goal is complete."
+        elif met:
+            sur = float(ep.get("week_surplus") or 0.0)
+            sub = f"Ahead by +{_fmt(sur)} this week" if sur >= 100 else "On target for this week"
+        else:
+            short = float(ep.get("week_shortfall") or 0.0)
+            d_left = int(ep.get("days_left_in_week") or 1)
+            catch = float(ep.get("daily_to_catch_up") or 0.0)
+            sub = f"{_fmt(short)} left this week  ·  need {_fmt(catch, short=True)}/day over {d_left}d left"
+        p.setFont(_f(self, 11.5))
+        p.setPen(_qc(C["dim"]))
+        _left(p, QRectF(12, by + 42, w - 24, 17), sub)
+        if ep.get("overhead_month", 0) > 0:
+            p.setFont(_f(self, 11.0))
+            p.setPen(_qc(C["mute"]))
+            _left(
+                p,
+                QRectF(12, by + 58, w - 24, 15),
+                f"Includes {_fmt(ep['overhead_month'], short=True)}/mo budget & bills on top of saving plans",
+            )
 
 
 class TxTable(QWidget):
@@ -971,18 +1093,33 @@ def _detach(layout):
 class MoneyPage(Page):
     title = "Finance"
     wide = True
-    subtitle = ("What goes in and out of your accounts, read from your bank alert emails (Gmail is only read, never "
-                "changed). Tell Delilah a balance once; alerts keep it up to date. Everything stays on this computer.")
-    TWO_COLUMNS_FROM = 1120     # page width at which the side panels move into their own column
+    subtitle = "Your local cash flow, saving plans, budgets, and bank alerts."
+    TWO_COLUMNS_FROM = 1080     # page width at which the workspace splits into primary + sidebar columns
 
     def __init__(self):
         super().__init__()
         import finance
         self.fin = f = finance
-        self.hide_btn = ui.button("Hide amounts", "ghost", self._toggle_hide, ico="eye_off")
+        self.hide_btn = IconButton("eye_off", "Hide amounts", self._toggle_hide, size=44)
         self.actions.addWidget(self.hide_btn)
-        self.actions.addWidget(ui.button("Add subscription", "ghost", self._add_sub, ico="plus"))
-        self.actions.addWidget(ui.button("Sources", "ghost", self._sources, ico="mail"))
+
+        self.new_btn = ui.button("New", "", None, ico="plus")
+        nm = QMenu(self.new_btn)
+        nm.addAction("Saving plan or financial goal…", self._add_goal)
+        nm.addAction("Monthly category budget…", self._add_budget)
+        nm.addAction("Build full budget plan…", self._plan_budget)
+        nm.addAction("Recurring subscription…", self._add_sub)
+        nm.addAction("Bank or cash account…", self._add_account)
+        nm.addSeparator()
+        nm.addAction("Email alert sources…", self._sources)
+        self.new_btn.setMenu(nm)
+        self.new_btn.setToolTip("Add a saving plan, financial goal, budget, subscription, account, or email source")
+        self.actions.addWidget(self.new_btn)
+
+        self.sources_btn = ui.button("Sources", "", self._sources, ico="mail")
+        self.sources_btn.setToolTip("Choose which mailboxes and bank alert senders Delilah reads locally")
+        self.actions.addWidget(self.sources_btn)
+
         self.sync_btn = ui.button("Check emails", "primary", None, ico="refresh")
         sm = QMenu(self.sync_btn)
         sm.addAction("Check the last 7 days", lambda: self._sync())
@@ -997,8 +1134,8 @@ class MoneyPage(Page):
         self._progress_timer.setInterval(400)
         self._progress_timer.timeout.connect(lambda: self._progress and self.status.setText(self._progress))
 
-        # ---- this month, in four figures
-        self.tiles = ui.FlowGrid(min_col=170, spacing=10, even=False)
+        # ---- this month, in four even headline figures across the top
+        self.tiles = ui.FlowGrid(min_col=190, spacing=12, even=True)
         self.t_in = StatTile("Money in", "cash_in", "in")
         self.t_out = StatTile("Money out", "cash_out", "out")
         self.t_own = StatTile("To yourself", "swap", "own")
@@ -1021,24 +1158,21 @@ class MoneyPage(Page):
         self.flow = CashflowChart(_fmt)
         fv.addWidget(self.flow)
 
-        # ---- balance + accounts
+        # ---- balance + accounts (clean framed panel)
         self._hide = HIDE["on"] = (store.get_setting("finance_hide", "0") or "0") == "1"
         self._show_hide_btn()
         self.bal_box = QWidget()
         bv = QVBoxLayout(self.bal_box)
         bv.setContentsMargins(0, 0, 0, 0)
-        bv.setSpacing(10)
+        bv.setSpacing(14)
         self.card = BalanceCard()
         self.card.toggled.connect(self._toggle_hide)
         bv.addWidget(self.card)
+        self.acc_panel, acc_pv, _ = _panel("Accounts", ui.button("Add", "ghost", self._add_account, ico="plus"))
         self.acc_list = QVBoxLayout()
         self.acc_list.setSpacing(6)
-        bv.addLayout(self.acc_list)
-        add_acc = ui.button("Add account", "ghost", self._add_account, ico="plus")
-        ah = QHBoxLayout()
-        ah.addWidget(add_acc)
-        ah.addStretch()
-        bv.addLayout(ah)
+        acc_pv.addLayout(self.acc_list)
+        bv.addWidget(self.acc_panel)
         self.bal_box.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
 
         # ---- budget planner
@@ -1051,12 +1185,26 @@ class MoneyPage(Page):
         self.bud_list.clicked.connect(self._edit_budget)
         bud_v.addWidget(self.bud_list)
 
-        # ---- savings goals
-        self.goal_box, goal_v, self.goal_note = _panel("Savings goals",
-                                                       ui.button("New", "ghost", self._add_goal, ico="plus"))
+        # ---- saving plans & financial goals
+        self.goal_box, goal_v, self.goal_note = _panel(
+            "Goals & saving plans",
+            ui.button("Check week", "ghost", self._remind_weekly_goal, ico="bell"),
+            ui.button("New", "ghost", self._add_goal, ico="plus"),
+        )
+        self.goal_targets = EarningsTargetCard()
+        goal_v.addWidget(self.goal_targets)
+        self.goal_exp_row = QWidget()
+        ger = QHBoxLayout(self.goal_exp_row)
+        ger.setContentsMargins(2, 0, 2, 2)
+        ger.setSpacing(8)
+        self.goal_exp_sw = ui.ToggleSwitch(self.fin.goals_include_expenses())
+        self.goal_exp_sw.toggled.connect(self._toggle_goal_expenses)
+        ger.addWidget(self.goal_exp_sw)
+        ger.addWidget(text("Include monthly budget & bills in what I need to make", "small", wrap=True), 1)
+        goal_v.addWidget(self.goal_exp_row)
         self.goal_empty = text("", "small", wrap=True)
         goal_v.addWidget(self.goal_empty)
-        self.goal_list = ProgressList(row_h=74, bar_h=18)
+        self.goal_list = ProgressList(row_h=94, bar_h=16)
         self.goal_list.clicked.connect(self._edit_goal)
         goal_v.addWidget(self.goal_list)
 
@@ -1142,8 +1290,11 @@ class MoneyPage(Page):
 
     # ---------------------------------------------------------------- layout
     def _arrange(self, mode: str):
-        """Wide: figures, chart and transactions on the left, the cards in a column on the right.
-        Narrow: the cards sit two abreast between the chart and the transactions."""
+        """Three responsive tiers:
+        - wide (>=1080px): 4 KPI tiles full-width on top; primary column (Saving plans & goals, Cash flow,
+          Transactions) on the left (5/8) and Accounts, Budget, Where it went, Subscriptions on the right (3/8).
+        - medium (740..1079px): 4 KPI tiles, 2-up Balance/Goals row, Cash flow, 2-up Budget/Breakdown row, Transactions.
+        - stack (<740px): clean single-column stack so narrow split-screen windows never clip."""
         if mode == self._mode:
             return
         self._mode = mode
@@ -1157,25 +1308,34 @@ class MoneyPage(Page):
             v.addStretch()
             return v
 
+        self.dash.addWidget(self.tiles)
         if mode == "wide":
             h = QHBoxLayout()
             h.setSpacing(18)
-            h.addLayout(col(self.tiles, self.flow_box, self.tx_box), 5)
-            h.addLayout(col(self.bal_box, self.bud_box, self.goal_box, self.cat_box, self.sub_box), 3)
+            h.addLayout(col(self.goal_box, self.flow_box, self.tx_box), 5)
+            h.addLayout(col(self.bal_box, self.bud_box, self.cat_box, self.sub_box), 3)
             self.dash.addLayout(h)
-        else:
-            self.dash.addWidget(self.tiles)
+        elif mode == "medium":
+            top_pair = QHBoxLayout()
+            top_pair.setSpacing(18)
+            top_pair.addLayout(col(self.bal_box), 1)
+            top_pair.addLayout(col(self.goal_box), 1)
+            self.dash.addLayout(top_pair)
             self.dash.addWidget(self.flow_box)
-            h = QHBoxLayout()
-            h.setSpacing(18)
-            h.addLayout(col(self.bal_box, self.sub_box), 1)
-            h.addLayout(col(self.bud_box, self.goal_box, self.cat_box), 1)
-            self.dash.addLayout(h)
+            mid_pair = QHBoxLayout()
+            mid_pair.setSpacing(18)
+            mid_pair.addLayout(col(self.bud_box, self.sub_box), 1)
+            mid_pair.addLayout(col(self.cat_box), 1)
+            self.dash.addLayout(mid_pair)
             self.dash.addWidget(self.tx_box)
+        else:
+            for w in (self.bal_box, self.goal_box, self.flow_box, self.bud_box, self.cat_box, self.sub_box, self.tx_box):
+                self.dash.addWidget(w)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        self._arrange("wide" if self.column.width() >= self.TWO_COLUMNS_FROM else "narrow")
+        cw = self.column.width()
+        self._arrange("wide" if cw >= self.TWO_COLUMNS_FROM else ("medium" if cw >= 740 else "stack"))
 
     # ---------------------------------------------------------------- data
     def showEvent(self, e):
@@ -1246,10 +1406,9 @@ class MoneyPage(Page):
         self.donut.update()
 
     def _show_hide_btn(self):
-        self.hide_btn.setText("Show amounts" if self._hide else "Hide amounts")
-        self.hide_btn.setIcon(ui.icon("eye" if self._hide else "eye_off", C["text"], 15))
+        self.hide_btn.setIcon(ui.icon("eye" if self._hide else "eye_off", C["text"], 17))
         self.hide_btn.setToolTip("Amounts are hidden. Click to show them again." if self._hide else
-                                 "Replace every amount with dots, for a screenshot or a shared screen")
+                                 "Hide amounts (replace every figure with dots for screenshots or screen-sharing)")
 
     def _draw_balance(self, accs):
         f = self.fin
@@ -1389,38 +1548,124 @@ class MoneyPage(Page):
                                 f"({elapsed * 100:.0f}%). Click to change the limit."})
         self.bud_list.set_rows(rows)
 
+    def _toggle_goal_expenses(self, on: bool):
+        self.fin.set_goals_include_expenses(on)
+        self._ping_daemon_money()
+        self.refresh(True)
+
+    def _ping_daemon_money(self, speak_check: bool = False):
+        """Notify the running Delilah daemon so Money Pulse and spoken weekly check-ins update immediately."""
+        def _send():
+            import json as _json, os as _os, socket as _socket
+            sock_path = _os.path.join(_os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "delilah-cmd.sock")
+            if not _os.path.exists(sock_path):
+                return
+            try:
+                with _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM) as s:
+                    s.settimeout(2.5)
+                    s.connect(sock_path)
+                    cmd = "have I met my financial goals for the week" if speak_check else "__refresh_money_pulse__"
+                    s.sendall((_json.dumps({"cmd": cmd, "speak": speak_check}) + "\n").encode("utf-8"))
+                    s.recv(4096)
+            except Exception:
+                pass
+        run_bg(_send, lambda _: None)
+
+    def _remind_weekly_goal(self):
+        ep = self.fin.earnings_plan()
+        if not ep["has_goals"]:
+            ui.toast(self, "Add a saving plan or financial goal first", "New goal", self._add_goal)
+            return
+        ui.toast(self, f"{ep['reminder_title']} — {ep['reminder_body']}")
+        self._ping_daemon_money(speak_check=True)
+
     def _draw_goals(self):
         f = self.fin
-        gs = f.goals()
+        ep = f.earnings_plan()
+        gs = ep["goals"]
         self.goal_empty.setVisible(not gs)
+        self.goal_targets.set_plan(ep)
+        has_saving = any(g["kind"] == "saving" for g in gs)
+        has_overhead_src = bool(f.budgets() or f.subscriptions())
+        self.goal_exp_row.setVisible(bool(gs and has_saving and has_overhead_src))
+        if self.goal_exp_sw.isChecked() != ep["include_expenses"]:
+            self.goal_exp_sw.setChecked(ep["include_expenses"])
         if not gs:
             self.goal_note.setText("")
-            self.goal_empty.setText("Saving for something? Add what it costs and when you want it, and Delilah "
-                                    "works out how much to put aside each month.")
+            self.goal_empty.setText(
+                "Add a <b>saving plan</b> (e.g. Rent, Laptop, Emergency fund) or a <b>financial / earning goal</b> "
+                "(weekly, monthly, or by a date). Delilah works out how much you need to make per day, per week, "
+                "and per month, and reminds you whether you've met your weekly goal."
+            )
             self.goal_list.set_rows([])
             return
         done = sum(1 for g in gs if g["done"])
-        self.goal_note.setText(f"{done} of {len(gs)} reached" if done else "")
+        self.goal_note.setText(f"{done} of {len(gs)} reached" if done else f"{len(gs)} active")
         rows = []
         for g in gs:
             cur = g["currency"]
-            if g["done"]:
+            is_inc = g["kind"] == "income"
+            cyc = g["cycle"]
+            kind_lbl = "Income goal" if is_inc else "Saving plan"
+            cyc_lbl = {"weekly": "Weekly", "monthly": "Monthly", "target": "Target"}[cyc]
+            dot_col = "#6366f1" if is_inc else "#10b981"
+
+            if g["done"] and cyc == "target":
                 note = "Reached. Well done."
+                sub_note = f"{kind_lbl} completed"
             else:
-                note = f"{_fmt(g['to_go'], cur)} to go"
-                if g["per_month"]:
-                    note += (f"  ·  {_fmt(g['per_month'], cur, short=True)} a month until "
-                             f"{time.strftime('%d %b %Y', time.localtime(g['due'])).lstrip('0')}")
-                elif g["due"]:
-                    note += "  ·  the date has passed"
-            if g["account_name"]:
-                note += f"  ·  tracks {g['account_name']}"
-            rows.append({"title": g["name"], "right": f"{_fmt(g['saved_now'], cur, short=True)} of "
-                                                      f"{_fmt(g['target'], cur, short=True)}",
-                         "pct": g["pct"], "color": C["good"] if g["done"] else _flow_colors()[0], "striped": True,
-                         "inside": f"{g['pct'] * 100:.0f}%", "note": note, "data": g,
-                         "tip": f"{g['name']}: {_fmt(g['saved_now'], cur)} saved of {_fmt(g['target'], cur)}.\n"
-                                "Click to add money or change it."})
+                if g["done"]:
+                    note = f"✓ {cyc_lbl} target met!"
+                else:
+                    note = f"{_fmt(g['to_go'], cur)} to go"
+                    if cyc == "weekly":
+                        note += " this week"
+                    elif cyc == "monthly":
+                        note += " this month"
+                    elif g.get("overdue"):
+                        note += "  ·  target date passed"
+                    elif g.get("due"):
+                        note += f"  ·  by {time.strftime('%d %b %Y', time.localtime(g['due'])).lstrip('0')}"
+                if g["week_quota"] > 0 and cyc != "weekly":
+                    note += "  ·  ✓ week met" if g["week_met"] else (
+                        f"  ·  week: {_fmt(g['week_added'], cur, short=True)}/{_fmt(g['week_quota'], cur, short=True)}"
+                    )
+                if g["account_name"]:
+                    note += f"  ·  tracks {g['account_name']}"
+
+                # Steady pace for recurring plans, remaining pace for target-date plans
+                if cyc == "weekly":
+                    pd, pw, pm = g["target"] / 7.0, g["target"], g["target"] * (30.4375 / 7.0)
+                elif cyc == "monthly":
+                    pd, pw, pm = g["target"] / 30.4375, (g["target"] / 30.4375) * 7.0, g["target"]
+                else:
+                    pd, pw, pm = g["per_day"], g["per_week"], g["per_month"]
+                sub_note = (
+                    f"Need: {_fmt(pd, cur, short=True)}/day  ·  "
+                    f"{_fmt(pw, cur, short=True)}/wk  ·  "
+                    f"{_fmt(pm, cur, short=True)}/mo"
+                )
+
+            rows.append({
+                "title": f"{g['name']}  ·  {kind_lbl}" + (f" ({cyc_lbl})" if cyc != "target" else ""),
+                "dot": dot_col,
+                "right": f"{_fmt(g['saved_now'], cur, short=True)} of {_fmt(g['target'], cur, short=True)}",
+                "pct": g["pct"],
+                "color": C["good"] if g["done"] else (dot_col if is_inc else _flow_colors()[0]),
+                "striped": not is_inc,
+                "inside": f"{g['pct'] * 100:.0f}%",
+                "note": note,
+                "note_bad": bool(g.get("overdue") and not g["done"]),
+                "sub_note": sub_note,
+                "sub_color": C["good"] if g["done"] else C["text"],
+                "data": g,
+                "tip": (
+                    f"{g['name']} ({kind_lbl} · {cyc_lbl})\n"
+                    f"Progress: {_fmt(g['saved_now'], cur)} of {_fmt(g['target'], cur)} ({g['pct'] * 100:.0f}%)\n"
+                    f"{sub_note}\n"
+                    "Click to log a deposit/earnings or edit this plan."
+                ),
+            })
         self.goal_list.set_rows(rows)
 
     def _draw_categories(self, ngn):
@@ -1451,9 +1696,10 @@ class MoneyPage(Page):
         monthly = sum((x["amount"] or 0) * {"weekly": 4.33, "monthly": 1, "yearly": 1 / 12}.get(x["cycle"], 1)
                       for x in subs if x["currency"] == "NGN")
         if monthly:
-            lab = text(f"≈ {_fmt(monthly, short=True)} a month", "faint")
+            lab = text(f"≈ {_fmt(monthly, short=True)}/mo", "faint")
             lab.setToolTip("Naira subscriptions only, averaged to a month")
             hh.addWidget(lab)
+        hh.addWidget(ui.button("Add", "ghost", self._add_sub, ico="plus"))
         self.sub_v.addLayout(hh)
         self.sub_v.addSpacing(2)
         if not subs:
@@ -1721,36 +1967,177 @@ class MoneyPage(Page):
         f = self.fin
         g = g or {}
         editing = bool(g.get("id"))
-        d = Sheet(self, g["name"] if editing else "New savings goal",
-                  "Something you're putting money aside for. Delilah tracks how close you are and what it takes "
-                  "each month.", icon="wallet", kind="in", confirm="Save" if editing else "Add goal",
-                  extra="Remove" if editing else "")
-        d.add_text("name", "What are you saving for", "e.g. New laptop, Rent, Emergency fund", g.get("name", ""),
-                   required="Give it a name")
-        d.add_amount("target", "How much you need", g.get("target"), g.get("currency") or "NGN",
-                     currencies=[("NGN", "₦ Naira"), ("USD", "$ Dollars")], optional=False)
-        d.add_amount("saved", "Saved so far", g.get("saved") or None, g.get("currency") or "NGN")
+        d = Sheet(
+            self,
+            g["name"] if editing else "New saving plan or financial goal",
+            "Delilah works out exactly how much you need to make per day, per week, and per month, and reminds you "
+            "each week whether you've met your goal.",
+            icon="wallet",
+            kind="in",
+            confirm="Save" if editing else "Add plan / goal",
+            extra="Remove" if editing else "",
+            width=510,
+            scroll=560,
+        )
+        kind_seg = d.add_choice(
+            "kind",
+            "Type",
+            [("saving", "Saving plan"), ("income", "Financial / earning goal")],
+            g.get("kind") or "saving",
+            hint="Saving plan = putting money aside. Financial goal = target income you want to make (auto-tracks incoming bank alerts).",
+        )
+        cyc_seg = d.add_choice(
+            "cycle",
+            "Schedule",
+            [("target", "By a target date"), ("monthly", "Every month"), ("weekly", "Every week")],
+            g.get("cycle") or "target",
+        )
+        name_e = d.add_text(
+            "name",
+            "Name",
+            "e.g. Emergency fund, House rent, New laptop, Monthly revenue",
+            g.get("name", ""),
+            required="Give it a name",
+        )
+        tgt_e = d.add_amount(
+            "target",
+            "Target amount",
+            g.get("target"),
+            g.get("currency") or "NGN",
+            currencies=[("NGN", "₦ Naira"), ("USD", "$ Dollars")],
+            optional=False,
+        )
+        sav_e = d.add_amount(
+            "saved",
+            "Saved / earned before now",
+            g.get("saved") or None,
+            g.get("currency") or "NGN",
+            hint="Starting progress already put aside (leave empty if starting fresh).",
+        )
+        add_e = None
         if editing and not g.get("account"):
-            d.add_amount("add", "Add money now", None, g.get("currency") or "NGN", placeholder="e.g. 20,000",
-                         hint="Goes on top of what's saved so far.")
-        d.add_date("due", "When you want it by", g.get("due"))
-        d.add_combo("account", "Track an account", [("", "No, I'll update it myself")] + [
-            (a["key"], f"{a['name']} ({f.fmt(a['current'], a['currency']) if a['current'] is not None else 'no balance yet'})")
-            for a in f.accounts()], g.get("account", ""),
-            hint="Pick the account you keep this money in and its balance counts as what you've saved.", optional=True)
+            add_e = d.add_amount(
+                "add",
+                "Log deposit / earnings for this week",
+                None,
+                g.get("currency") or "NGN",
+                placeholder="e.g. 25,000",
+                hint="Counts toward this week's financial goal progress.",
+            )
+        due_e = d.add_date(
+            "due",
+            "Target date (for target-date plans)",
+            g.get("due"),
+            placeholder="e.g. 31 Dec, or 30 Jun 2027",
+        )
+
+        # Quick date chips (+1m, +3m, +6m, End of year) for target-date plans
+        presets_w = QWidget()
+        ph = QHBoxLayout(presets_w)
+        ph.setContentsMargins(0, 0, 0, 0)
+        ph.setSpacing(6)
+        today = dt.date.today()
+        preset_dates = [
+            ("+1 month", today + dt.timedelta(days=30)),
+            ("+3 months", today + dt.timedelta(days=90)),
+            ("+6 months", today + dt.timedelta(days=180)),
+            ("End of year", dt.date(today.year, 12, 31) if (dt.date(today.year, 12, 31) - today).days >= 7 else dt.date(today.year + 1, 12, 31)),
+        ]
+        for plbl, pdate in preset_dates:
+            b = ui.button(plbl, "ghost", lambda _=False, pd=pdate: due_e.setText(f"{pd.day} {pd.strftime('%b %Y')}"))
+            ph.addWidget(b)
+        ph.addStretch()
+        d.form.addWidget(presets_w)
+
+        # Live required earnings preview box (per day / per week / per month)
+        calc_box = QFrame()
+        calc_box.setStyleSheet(
+            f"QFrame {{ background: {ui.rgba(C['accent'], 0.10)}; border: 1px solid {ui.rgba(C['accent'], 0.32)}; "
+            f"border-radius: 10px; }}"
+        )
+        cv = QVBoxLayout(calc_box)
+        cv.setContentsMargins(12, 10, 12, 10)
+        cv.setSpacing(3)
+        calc_head = text("What you need to make for this goal", "micro")
+        calc_vals = QLabel("Enter a target amount above to calculate your daily, weekly, and monthly pace.")
+        calc_vals.setWordWrap(True)
+        calc_vals.setTextFormat(Qt.TextFormat.RichText)
+        calc_vals.setStyleSheet(f"font-size: 13px; color: {C['text']}; background: transparent; border: none;")
+        cv.addWidget(calc_head)
+        cv.addWidget(calc_vals)
+        d.form.addWidget(calc_box)
+
+        d.add_combo(
+            "account",
+            "Link to an account",
+            [("", "No linked account (manual or all incoming bank alerts)")] + [
+                (a["key"], f"{a['name']} ({f.fmt(a['current'], a['currency']) if a['current'] is not None else 'no balance yet'})")
+                for a in f.accounts()
+            ],
+            g.get("account", ""),
+            hint="For saving plans, its balance counts as saved. For earning goals, only income into this account is counted.",
+            optional=True,
+        )
+
+        def _update_calc(*_):
+            cyc = cyc_seg.current
+            is_target = cyc == "target"
+            due_e.setEnabled(is_target)
+            presets_w.setVisible(is_target)
+            cur = d._get["target_currency"]()
+            tgt = f.parse_amount(tgt_e.text()) if tgt_e.text().strip() else None
+            sav = (f.parse_amount(sav_e.text()) or 0.0) if sav_e.text().strip() else 0.0
+            extra_add = (f.parse_amount(add_e.text()) or 0.0) if (add_e and add_e.text().strip()) else 0.0
+            due_ts = _parse_due(due_e.text()) if is_target else None
+            if not tgt or tgt <= 0:
+                calc_vals.setText("Enter a target amount above to calculate your daily, weekly, and monthly pace.")
+                return
+            pace = f.goal_pace_preview(tgt, (sav + extra_add) if is_target else 0.0, due_ts, cyc)
+            horizon_note = ""
+            if is_target and pace["assumed_horizon"]:
+                horizon_note = f"<br><span style='color:{C['mute']}; font-size:11.5px;'>No date picked yet — calculated over 30 days. Pick a target date above to adjust.</span>"
+            elif is_target and due_ts and pace["days_left"] > 0:
+                horizon_note = f"<br><span style='color:{C['mute']}; font-size:11.5px;'>Over {int(round(pace['days_left']))} days remaining.</span>"
+            calc_vals.setText(
+                f"<b>{f.fmt(pace['per_day'], cur)}</b> / day &nbsp;·&nbsp; "
+                f"<b>{f.fmt(pace['per_week'], cur)}</b> / week &nbsp;·&nbsp; "
+                f"<b>{f.fmt(pace['per_month'], cur)}</b> / month"
+                + horizon_note
+            )
+
+        for sig in (tgt_e.textChanged, sav_e.textChanged, due_e.textChanged, kind_seg.changed, cyc_seg.changed):
+            sig.connect(_update_calc)
+        if add_e is not None:
+            add_e.textChanged.connect(_update_calc)
+        _update_calc()
+        d.fit()
+
         v = d.ask()
         if v is None:
             return
         if v["_extra"]:
-            if Sheet.confirm(self, f"Remove {g['name']}?", "The goal is removed. Your money and accounts aren't "
+            if Sheet.confirm(self, f"Remove {g['name']}?", "The plan/goal is removed. Your money and accounts aren't "
                                                            "touched.", "Remove"):
                 f.delete_goal(g["id"])
+                self._ping_daemon_money()
                 ui.toast(self, f"{g['name']} removed")
                 self.refresh(True)
             return
-        saved = (v["saved"] or 0.0) + (v.get("add") or 0.0)
-        f.save_goal(v["name"], v["target"], saved, v["due"], v["account"], v["target_currency"], goal_id=g.get("id"))
-        ui.toast(self, f"{v['name']} saved")
+        base_saved = v["saved"] or 0.0
+        due_val = v["due"] if v["cycle"] == "target" else None
+        gid = f.save_goal(
+            v["name"], v["target"], base_saved, due_val, v["account"], v["target_currency"],
+            goal_id=g.get("id"), kind=v["kind"], cycle=v["cycle"],
+        )
+        if v.get("add"):
+            f.add_to_goal(gid, v["add"], note="hub")
+        self._ping_daemon_money()
+        ep_now = f.earnings_plan()
+        ui.toast(
+            self,
+            f"{v['name']} saved  ·  Total target: {f.fmt(ep_now['need_day'], short=True)}/day · "
+            f"{f.fmt(ep_now['need_week'], short=True)}/wk · {f.fmt(ep_now['need_month'], short=True)}/mo",
+        )
         self.refresh(True)
 
     def _edit_account(self, a: dict):

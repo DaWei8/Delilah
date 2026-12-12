@@ -118,7 +118,7 @@ def _ask_ai(brain, app: str, sender: str, body: str, now: dt.datetime) -> dict |
     if not raw and brain is not None:
         try:
             with brain._acquire_lock(None, timeout=30):
-                brain._ensure()
+                brain._ensure(silent=True)
                 out = brain.llm.create_chat_completion(
                     messages=[{"role": "system", "content": instr + ("\n/no_think" if brain.is_qwen3 else "")},
                               {"role": "user", "content": msg}],

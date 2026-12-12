@@ -215,11 +215,14 @@ def _transcribe(path: Path) -> list[tuple[float, str]]:
     except Exception:
         pass
     model = WhisperModel(FINAL_MODEL, device="cpu", compute_type="int8",
-                         cpu_threads=getattr(config, "MEETING_THREADS", 6), download_root=str(config.WHISPER_DIR))
-    segs, _ = model.transcribe(a, beam_size=5, vad_filter=True, language="en", initial_prompt=prompt,
+                         cpu_threads=1, download_root=str(config.WHISPER_DIR))
+    segs, _ = model.transcribe(a, beam_size=3, vad_filter=True, language="en", initial_prompt=prompt,
                                condition_on_previous_text=True, vad_parameters={"min_silence_duration_ms": 600})
     out = []
+    import cpu_governor
+    cpu_governor.reset_throttle_window()
     for s in segs:
+        cpu_governor.throttle()
         t = " ".join(s.text.split())
         if t and not meetings._HALLUCINATION.match(t):
             try:
@@ -250,7 +253,7 @@ def _title(text: str, brain=None) -> str:
                                                   "words, in Title Case, no quotes, no punctuation at the end."},
                     {"role": "user", "content": text[:1500]}]
             with brain._acquire_lock(None, timeout=20):
-                brain._ensure()
+                brain._ensure(silent=True)
                 out = brain.llm.create_chat_completion(messages=msgs, temperature=0.2, max_tokens=20)
                 brain.last_used = time.time()
             raw = re.sub(r"<think>.*?</think>", "", out["choices"][0]["message"]["content"] or "", flags=re.S)

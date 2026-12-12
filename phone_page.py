@@ -338,11 +338,11 @@ svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:2;stroke-l
 </style></head>
 <body>
 <div id="gate"><img src="/icon.png" alt=""><h1 id="gh">Connect to Delilah</h1>
-<p id="gt">On the laptop open the Hub, then <b>Settings › Your iPhone</b>. Type the code shown there, or scan the QR code.</p>
+<p id="gt">On the laptop open the Hub, then <b>Settings › Your Phone</b>. Type the code shown there, or scan the QR code.</p>
 <form class="codeform" id="codeform"><input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="6-digit code"><button class="btn">Connect</button></form>
 <div class="or">or</div>
 <button class="btn big ghost" id="scan"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.5"/></svg>Scan the QR code</button>
-<div class="scanmsg" id="scanmsg">The code is in Hub › Settings › Your iPhone on the laptop. It changes every 10 minutes.</div>
+<div class="scanmsg" id="scanmsg">The code is in Hub › Settings › Your Phone on the laptop. It changes every 10 minutes.</div>
 <button class="more" id="retry" style="margin-top:14px" hidden>Try again</button></div>
 <input type="file" id="scanpick" accept="image/*" capture="environment" hidden>
 <div class="offline" id="offline"><span>Can’t reach the laptop. Same Wi-Fi, Delilah running?</span><button id="offretry">Retry</button></div>
@@ -427,7 +427,7 @@ svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:2;stroke-l
   </div>
   <div id="s-files" hidden>
     <div class="feature"><div class="sq c-violet"><svg viewBox="0 0 24 24"><path d="M12 16V4M6 10l6-6 6 6M4 20h16"/></svg></div>
-      <div class="t" style="margin-top:12px">Send to the laptop</div><div class="s">Photos, videos and documents land in Downloads › From iPhone.</div>
+      <div class="t" style="margin-top:12px">Send to the laptop</div><div class="s">Photos, videos and documents land in Downloads › From Phone.</div>
       <input type="file" id="pick" multiple hidden>
       <button class="btn big" id="pickbtn" style="margin-top:14px">Choose photos or files</button>
       <div class="rows" id="up" style="margin-top:6px"></div></div>
@@ -471,7 +471,7 @@ svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:2;stroke-l
     <form class="codeform" id="codeform2"><input id="code2" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="6-digit code"><button class="btn">Connect</button></form>
     <div class="or">or</div>
     <button class="btn big ghost" id="rescan"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.5"/></svg>Scan the QR code again</button>
-    <div class="scanmsg" id="rescanmsg" style="margin-top:0">If the app stops connecting, use the code or QR in Hub › Settings › Your iPhone.</div>
+    <div class="scanmsg" id="rescanmsg" style="margin-top:0">If the app stops connecting, use the code or QR in Hub › Settings › Your Phone.</div>
     <button class="btn big ghost" id="reload">Reload the app</button>
   </div>
 </div></div>
@@ -512,7 +512,7 @@ function signedOut(){
  if(STORED&&STORED!==PASS&&!sessionStorage.getItem("delilah_tried")){   // the icon holds an old pass; a re-scan saved a newer one
   sessionStorage.setItem("delilah_tried","1");return location.replace("/?d="+encodeURIComponent(STORED));}
  localStorage.removeItem("delilah_pass");$("connsheet").classList.remove("on");$("sheet").classList.remove("on");
- gate("This phone was signed out","To connect again, type the code from Hub › Settings › Your iPhone on the laptop, or scan the QR code.")}
+ gate("This phone was signed out","To connect again, type the code from Hub › Settings › Your Phone on the laptop, or scan the QR code.")}
 function gate(h,t,net){$("gate").style.display="block";$("app").style.display="none";$("tabs").style.display="none";
  if(h)$("gh").textContent=h; if(t)$("gt").textContent=t; $("retry").hidden=!net;}
 
@@ -530,7 +530,7 @@ $("hidesw").onchange=()=>setHide($("hidesw").checked);
 function redraw(){if(cur==="money"&&mData)drawMoney();if(cur==="today"&&tData)drawToday();if(cur==="work"&&wData)drawWork()}
 
 // ---------- scan the code (a photo: iOS only gives live camera to https pages)
-const devName=()=>/iPad/.test(navigator.userAgent)?"iPad":"iPhone";
+const devName=()=>{const u=navigator.userAgent||"";if(/iPad/i.test(u))return "iPad";if(/Android/i.test(u)){const m=u.match(/Android[^;)]*;\s*([^;)]+?)(?:\s+Build\/|\))/i);const mdl=m&&m[1]?m[1].trim():"";return mdl&&!/^(k|wv|mobile)$/i.test(mdl)?mdl:"Android Phone"}if(/iPhone/i.test(u))return "iPhone";return "Phone"};
 let scanMsg="scanmsg";
 function scan(msgId){scanMsg=msgId;$("scanpick").click()}
 $("scan").onclick=()=>scan("scanmsg");
@@ -577,7 +577,7 @@ async function signIn(){
  const key=hashKey?decodeURIComponent(hashKey):(!PASS&&OLDKEY?OLDKEY:"");
  if(key){try{const r=await fetch("/pair",{method:"POST",headers:{"Content-Type":"application/json","X-Delilah-Key":key},
    body:JSON.stringify({name:devName()})});const j=await r.json();
-   if(!r.ok||!j.token)return gate("This code has been replaced","Delilah made a new phone key. Open Hub › Settings › Your iPhone on the laptop and scan the new code.");
+   if(!r.ok||!j.token)return gate("This code has been replaced","Delilah made a new phone key. Open Hub › Settings › Your Phone on the laptop and scan the new code.");
    keep(j.token);history.replaceState(null,"","/?d="+encodeURIComponent(j.token));firstRun=true;}
   catch(e){return gate("Can't reach the laptop","Is it on, with Delilah running, on the same Wi-Fi as this phone?",true)}}
  else if(!PASS)return gate(); else keep(PASS);

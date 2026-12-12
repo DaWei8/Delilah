@@ -176,7 +176,7 @@ def _get_session():
         try:
             import onnxruntime as ort
             so = ort.SessionOptions()
-            so.intra_op_num_threads = 2
+            so.intra_op_num_threads = 1
             so.inter_op_num_threads = 1
             so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             sess = ort.InferenceSession(str(p), sess_options=so, providers=["CPUExecutionProvider"])

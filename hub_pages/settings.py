@@ -101,7 +101,7 @@ def _is_advanced(key: str, default) -> bool:
     return isinstance(default, Path) or bool(_ADVANCED_RE.search(key))
 
 
-TABS = [("general", "General"), ("phone", "Your iPhone"), ("voice", "Voice & hearing"), ("notify", "Notifications"),
+TABS = [("general", "General"), ("phone", "Your Phone"), ("voice", "Voice & hearing"), ("notify", "Notifications"),
         ("features", "Features"), ("health", "Health")]
 # which tab each section of config.py belongs on (anything new lands on Features)
 SECTION_TAB = {
@@ -111,6 +111,7 @@ SECTION_TAB = {
 }
 # sidebar entries that can be switched off: (page key, name, what it is)
 TOOLS = [("meetings", "Meetings", "Recordings, transcripts and notes from your meetings."),
+         ("reader", "Book Reader", "Read books, PDFs and documents aloud with page flip and word highlighting."),
          ("automations", "Automations", "Rules like “when an email arrives from my bank, tell me”."),
          ("news", "News", "Your three news editions a day."),
          ("money", "Finance", "Money in and out, read from your bank alert emails.")]

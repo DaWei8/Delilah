@@ -7,6 +7,7 @@ Replaces raw RMS energy thresholds with neural voice-activity probabilities:
 """
 from __future__ import annotations
 
+import math
 from pathlib import Path
 import threading
 import numpy as np
@@ -16,6 +17,8 @@ import config
 FRAME_SAMPLES = 512       # 32 ms @ 16 kHz
 FRAME_BYTES = FRAME_SAMPLES * 2
 CONTEXT_SAMPLES = 64
+_INV_SQRT_N = 1.0 / math.sqrt(FRAME_SAMPLES)
+_SCALE_I16 = np.float32(1.0 / 32768.0)
 
 _SESSION = None
 _SESSION_LOCK = threading.Lock()
@@ -65,38 +68,41 @@ class SileroStream:
         self._h = np.zeros((1, 1, 128), dtype=np.float32)
         self._c = np.zeros((1, 1, 128), dtype=np.float32)
         self._ctx = np.zeros(CONTEXT_SAMPLES, dtype=np.float32)
-        self._rem = np.empty(0, dtype=np.float32)
+        self._inp = np.zeros((1, CONTEXT_SAMPLES + FRAME_SAMPLES), dtype=np.float32)
+        self._rem_bytes = b""
 
     def feed_pcm(self, pcm_bytes: bytes) -> list[tuple[float, float, bytes]]:
         """Feed int16 PCM bytes; return list of (speech_prob, frame_rms, frame_pcm_bytes) per 32 ms frame."""
         if not pcm_bytes:
             return []
-        samples = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) * (1.0 / 32768.0)
-        if self._rem.size:
-            samples = np.concatenate([self._rem, samples])
-        n_frames = samples.size // FRAME_SAMPLES
+        buf = self._rem_bytes + pcm_bytes if self._rem_bytes else pcm_bytes
+        n_frames = len(buf) // FRAME_BYTES
         if n_frames == 0:
-            self._rem = samples
+            self._rem_bytes = buf
             return []
 
-        used = n_frames * FRAME_SAMPLES
-        self._rem = samples[used:]
-        frames = samples[:used].reshape(n_frames, FRAME_SAMPLES)
+        used_bytes = n_frames * FRAME_BYTES
+        self._rem_bytes = buf[used_bytes:]
+        samples = np.frombuffer(buf, dtype=np.int16, count=n_frames * FRAME_SAMPLES).astype(np.float32)
+        samples *= _SCALE_I16
+        frames = samples.reshape(n_frames, FRAME_SAMPLES)
 
         out: list[tuple[float, float, bytes]] = []
         sess = self.session
+        inp = self._inp
         for i in range(n_frames):
             frm = frames[i]
-            rms = float(np.sqrt(np.mean(frm * frm)))
-            raw_frame = np.clip(frm * 32768.0, -32768, 32767).astype(np.int16).tobytes()
+            rms = math.sqrt(float(np.dot(frm, frm))) * _INV_SQRT_N
+            off = i * FRAME_BYTES
+            raw_frame = buf[off:off + FRAME_BYTES]
             if sess is None:
-                # Fallback if ONNX missing
                 prob = 1.0 if rms >= 0.015 else 0.0
             else:
-                inp = np.concatenate([self._ctx, frm])[None, :]  # (1, 576)
+                inp[0, :CONTEXT_SAMPLES] = self._ctx
+                inp[0, CONTEXT_SAMPLES:] = frm
                 probs, self._h, self._c = sess.run(None, {"input": inp, "h": self._h, "c": self._c})
                 prob = float(np.asarray(probs).reshape(-1)[0])
-                self._ctx = frm[-CONTEXT_SAMPLES:].copy()
+                np.copyto(self._ctx, frm[-CONTEXT_SAMPLES:])
             out.append((prob, rms, raw_frame))
         return out
 

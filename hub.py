@@ -126,6 +126,7 @@ NAV = [
                ("planner", "Planner", True, "calendar"),
                ("work", "Work Analytics", True, "overview")]),
     ("Tools", [("meetings", "Meetings", True, "meeting"),
+               ("reader", "Book Reader", True, "book"),
                ("automations", "Automations", True, "bolt"),
                ("clipboard", "Clipboard", True, "clipboard"),
                ("apps", "Apps", None, "apps"),
@@ -139,7 +140,7 @@ NAV = [
 # Nav items whose class is None are tab groups: one sidebar entry, one tab per page.
 # Each tab keeps its own key, so show_page("memory") / pages["kb"] work as before.
 TAB_GROUPS = {
-    "apps": [("connections", "Connected apps", "connections"), ("reader", "Books & Reader", "reader"),
+    "apps": [("connections", "Connected apps", "connections"),
              ("browser", "Browser", "browser")],
     "library": [("kb", "Knowledge base", "kb"), ("memory", "Memory", "memory"),
                 ("personality", "Personality", "personality"), ("contacts", "Contacts", "contacts"),
@@ -193,7 +194,8 @@ class TabGroup(QWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
-        self.seg = Segmented([(k, lbl) for k, lbl in tab_specs if k not in HIDDEN_TABS])
+        vis_specs = [(k, lbl) for k, lbl in tab_specs if k not in HIDDEN_TABS]
+        self.seg = Segmented(vis_specs)
         self._current = self.seg.current
         self.seg.changed.connect(self._show)
         # the tab row scrolls sideways on narrow windows instead of squashing
@@ -213,11 +215,14 @@ class TabGroup(QWidget):
         bar_sc.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
         self._bar_sc = bar_sc
         self._bar_row = QHBoxLayout()
-        self._bar_row.setContentsMargins(40, 18, 40, 0)
-        self._bar_row.addStretch(1)
-        self._bar_row.addWidget(bar_sc, 100)
-        self._bar_row.addStretch(1)
-        v.addLayout(self._bar_row)
+        if len(vis_specs) > 1:
+            self._bar_row.setContentsMargins(40, 18, 40, 0)
+            self._bar_row.addStretch(1)
+            self._bar_row.addWidget(bar_sc, 100)
+            self._bar_row.addStretch(1)
+            v.addLayout(self._bar_row)
+        else:
+            bar_sc.hide()
         self.stack = QStackedWidget()
         self._idx = {}
         self._placeholders: dict[str, QWidget] = {}

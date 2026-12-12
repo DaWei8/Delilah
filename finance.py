@@ -169,7 +169,7 @@ CREATE TABLE IF NOT EXISTS fin_budgets (  -- a monthly spending limit for a cate
     category TEXT PRIMARY KEY,
     amount REAL NOT NULL
 );
-CREATE TABLE IF NOT EXISTS fin_goals (    -- something you're saving towards
+CREATE TABLE IF NOT EXISTS fin_goals (    -- saving plans & financial / earning goals
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     target REAL NOT NULL,
@@ -177,8 +177,20 @@ CREATE TABLE IF NOT EXISTS fin_goals (    -- something you're saving towards
     currency TEXT DEFAULT 'NGN',
     due REAL,                             -- when you want it by (optional)
     account TEXT DEFAULT '',              -- a linked account: its balance is the amount saved
+    kind TEXT DEFAULT 'saving',           -- 'saving' (saving plan) or 'income' (financial / earning goal)
+    cycle TEXT DEFAULT 'target',          -- 'target' (by due date), 'weekly' (every week), 'monthly' (every month)
     created REAL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS fin_goal_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    goal_id INTEGER NOT NULL,
+    amount REAL NOT NULL,
+    currency TEXT DEFAULT 'NGN',
+    ts REAL NOT NULL,
+    note TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_fin_goal_logs_ts ON fin_goal_logs(ts);
+CREATE INDEX IF NOT EXISTS idx_fin_goal_logs_gid ON fin_goal_logs(goal_id);
 """
 _ready = False
 _lock = threading.RLock()
@@ -190,6 +202,11 @@ def _ensure():
         return
     with _lock, store.db() as con:
         con.executescript(_SCHEMA)
+        cols = {r[1] for r in con.execute("PRAGMA table_info(fin_goals)").fetchall()}
+        if "kind" not in cols:
+            con.execute("ALTER TABLE fin_goals ADD COLUMN kind TEXT DEFAULT 'saving'")
+        if "cycle" not in cols:
+            con.execute("ALTER TABLE fin_goals ADD COLUMN cycle TEXT DEFAULT 'target'")
     _ready = True
 
 
@@ -941,54 +958,565 @@ def budget_plan() -> dict:
         return {}
 
 
-# ------------------------------------------------------------------ savings goals
-def goals() -> list[dict]:
-    """Savings goals with progress: saved_now (the linked account's balance, or what you've put aside), pct,
-    to_go, and per_month (what it takes each month to get there by the date, when there is one)."""
+# ------------------------------------------------------------------ saving plans & financial goals
+def goal_pace_preview(target: float, saved: float = 0.0, due: float | None = None,
+                      cycle: str = "target", now: float | None = None) -> dict:
+    """Compute exact per_day, per_week, and per_month amounts required for a saving plan or financial goal."""
+    now_t = time.time() if now is None else now
+    target = max(0.0, float(target or 0.0))
+    saved = max(0.0, float(saved or 0.0))
+    cycle = (cycle or "target").strip().lower()
+    if cycle == "weekly":
+        per_week = target
+        per_day = target / 7.0
+        per_month = target * (30.4375 / 7.0)
+        return {"per_day": per_day, "per_week": per_week, "per_month": per_month,
+                "days_left": 7.0, "overdue": False, "assumed_horizon": False}
+    if cycle == "monthly":
+        per_month = target
+        per_day = target / 30.4375
+        per_week = per_day * 7.0
+        return {"per_day": per_day, "per_week": per_week, "per_month": per_month,
+                "days_left": 30.4375, "overdue": False, "assumed_horizon": False}
+
+    to_go = max(0.0, target - saved)
+    if to_go <= 0:
+        return {"per_day": 0.0, "per_week": 0.0, "per_month": 0.0,
+                "days_left": 0.0, "overdue": False, "assumed_horizon": False}
+    if due:
+        due_dt = dt.datetime.fromtimestamp(due)
+        due_eod = due_dt.replace(hour=23, minute=59, second=59).timestamp()
+        if due_eod <= now_t:
+            return {"per_day": to_go, "per_week": to_go, "per_month": to_go,
+                    "days_left": 0.0, "overdue": True, "assumed_horizon": False}
+        days_left = max(1.0, (due_eod - now_t) / 86400.0)
+        per_day = to_go / days_left
+        per_week = to_go if days_left <= 7.0 else per_day * 7.0
+        per_month = to_go if days_left <= 30.4375 else per_day * 30.4375
+        return {"per_day": per_day, "per_week": per_week, "per_month": per_month,
+                "days_left": days_left, "overdue": False, "assumed_horizon": False}
+
+    # No deadline specified: default 30-day monthly horizon so /day, /week, /month are always actionable
+    days_left = 30.4375
+    per_day = to_go / days_left
+    return {"per_day": per_day, "per_week": per_day * 7.0, "per_month": to_go,
+            "days_left": days_left, "overdue": False, "assumed_horizon": True}
+
+
+def _fx_to_ngn(amount: float, currency: str, usd_ngn: float) -> float:
+    cur = (currency or "NGN").upper()
+    if cur == "NGN":
+        return float(amount or 0.0)
+    if cur == "USD":
+        return float(amount or 0.0) * usd_ngn
+    if cur == "GBP":
+        return float(amount or 0.0) * usd_ngn * 1.27
+    if cur == "EUR":
+        return float(amount or 0.0) * usd_ngn * 1.08
+    return float(amount or 0.0)
+
+
+def _fx_from_ngn(amount_ngn: float, currency: str, usd_ngn: float) -> float:
+    cur = (currency or "NGN").upper()
+    if cur == "NGN" or usd_ngn <= 0:
+        return float(amount_ngn or 0.0)
+    if cur == "USD":
+        return float(amount_ngn or 0.0) / usd_ngn
+    return float(amount_ngn or 0.0)
+
+
+def _default_usd_ngn() -> float:
+    try:
+        import json as _json
+        raw = store.get_setting("fx_usd_ngn_json", "") or ""
+        if raw:
+            r = float((_json.loads(raw) or {}).get("rate") or 0)
+            if r > 100:
+                return r
+    except Exception:
+        pass
+    return 1600.0
+
+
+def goals(usd_ngn: float | None = None) -> list[dict]:
+    """Saving plans & financial goals with progress and exact per_day, per_week, per_month requirements."""
     _ensure()
     with store.db() as con:
         rows = [dict(r) for r in con.execute("SELECT * FROM fin_goals ORDER BY created")]
-    if not rows:
-        return []
+        if not rows:
+            return []
+        logs = [dict(r) for r in con.execute("SELECT goal_id, amount, currency, ts FROM fin_goal_logs")]
+    rate = float(usd_ngn or _default_usd_ngn())
     accs = {a["key"]: a for a in accounts(include_hidden=True)}
     now = time.time()
+    w0, _, _ = period("this week")
+    m0, _, _ = period("this month")
+
+    # Non-own incoming transactions this month / week (for income goals and linked savings accounts)
+    earliest = min([w0, m0] + [float(g.get("created") or now) for g in rows if (g.get("kind") or "saving") == "income"])
+    tx_in = [r for r in transactions(earliest, limit=100000) if r["direction"] == "in" and not r["own"]]
+
+    logs_by_goal: dict[int, list[dict]] = {}
+    for lg in logs:
+        logs_by_goal.setdefault(int(lg["goal_id"]), []).append(lg)
+
     for g in rows:
-        acc = accs.get(g["account"] or "")
+        gid = int(g["id"])
+        kind = (g.get("kind") or "saving").strip().lower()
+        cycle = (g.get("cycle") or "target").strip().lower()
+        cur = (g.get("currency") or "NGN").upper()
+        g["kind"] = kind if kind in ("saving", "income") else "saving"
+        g["cycle"] = cycle if cycle in ("target", "weekly", "monthly") else "target"
+        acc = accs.get(g.get("account") or "")
         g["account_name"] = acc["name"] if acc else ""
-        g["saved_now"] = max(0.0, (acc["current"] or 0.0) if acc else (g["saved"] or 0.0))
-        g["to_go"] = max(0.0, g["target"] - g["saved_now"])
-        g["pct"] = min(1.0, g["saved_now"] / g["target"]) if g["target"] else 0.0
-        g["done"] = g["to_go"] <= 0
-        g["per_month"] = None
-        if g["due"] and not g["done"]:
-            months = max(1.0, (g["due"] - now) / (30.44 * 86400))
-            g["per_month"] = g["to_go"] / months if g["due"] > now else None
+        g_logs = logs_by_goal.get(gid, [])
+
+        logged_week = sum(float(x["amount"] or 0.0) for x in g_logs if float(x["ts"] or 0) >= w0)
+        logged_month = sum(float(x["amount"] or 0.0) for x in g_logs if float(x["ts"] or 0) >= m0)
+
+        if g["kind"] == "income":
+            # Financial / earning goal: counts real incoming money + manual earnings logs in the goal window
+            if g["cycle"] == "weekly":
+                win0 = w0
+                tx_ngn = sum(_fx_to_ngn(r["amount"], r["currency"], rate) for r in tx_in
+                             if r["ts"] >= win0 and (not g["account"] or r["account"] == g["account"]))
+                saved_now = _fx_from_ngn(tx_ngn, cur, rate) + logged_week
+            elif g["cycle"] == "monthly":
+                win0 = m0
+                tx_ngn = sum(_fx_to_ngn(r["amount"], r["currency"], rate) for r in tx_in
+                             if r["ts"] >= win0 and (not g["account"] or r["account"] == g["account"]))
+                saved_now = _fx_from_ngn(tx_ngn, cur, rate) + logged_month
+            else:
+                win0 = float(g.get("created") or now)
+                tx_ngn = sum(_fx_to_ngn(r["amount"], r["currency"], rate) for r in tx_in
+                             if r["ts"] >= win0 and (not g["account"] or r["account"] == g["account"]))
+                saved_now = max(0.0, float(g.get("saved") or 0.0)) + _fx_from_ngn(tx_ngn, cur, rate)
+            week_added = _fx_from_ngn(
+                sum(_fx_to_ngn(r["amount"], r["currency"], rate) for r in tx_in
+                    if r["ts"] >= max(w0, float(g.get("created") or 0))
+                    and (not g["account"] or r["account"] == g["account"])),
+                cur, rate,
+            ) + (logged_week if g["cycle"] in ("weekly", "monthly") else logged_week)
+        else:
+            # Saving plan: tracks linked savings account or manual deposits
+            total_saved = max(0.0, (acc["current"] or 0.0) if acc else float(g.get("saved") or 0.0))
+            acc_week_in = _fx_from_ngn(
+                sum(_fx_to_ngn(r["amount"], r["currency"], rate) for r in tx_in
+                    if acc and r["account"] == acc["key"] and r["ts"] >= w0),
+                cur, rate,
+            ) if acc else 0.0
+            acc_month_in = _fx_from_ngn(
+                sum(_fx_to_ngn(r["amount"], r["currency"], rate) for r in tx_in
+                    if acc and r["account"] == acc["key"] and r["ts"] >= m0),
+                cur, rate,
+            ) if acc else 0.0
+            week_added = acc_week_in if acc else logged_week
+            if g["cycle"] == "weekly":
+                saved_now = week_added
+            elif g["cycle"] == "monthly":
+                saved_now = acc_month_in if acc else logged_month
+            else:
+                saved_now = total_saved
+            g["total_saved"] = total_saved
+
+        target = max(0.0, float(g.get("target") or 0.0))
+        g["saved_now"] = max(0.0, saved_now)
+        g["week_added"] = max(0.0, week_added)
+        g["to_go"] = max(0.0, target - g["saved_now"])
+        g["pct"] = min(1.0, g["saved_now"] / target) if target > 0 else 0.0
+        g["done"] = g["to_go"] <= 0 and target > 0
+
+        pace = goal_pace_preview(target, g["saved_now"], g.get("due"), g["cycle"], now=now)
+        g["per_day"] = pace["per_day"]
+        g["per_week"] = pace["per_week"]
+        g["per_month"] = pace["per_month"]
+        g["days_left"] = pace["days_left"]
+        g["overdue"] = pace["overdue"]
+        g["assumed_horizon"] = pace["assumed_horizon"]
+
+        # Fixed weekly quota from Monday 00:00 so mid-week progress never shifts the goalposts
+        if g["cycle"] == "weekly":
+            g["week_quota"] = target
+        elif g["cycle"] == "monthly":
+            g["week_quota"] = (target / 30.4375) * 7.0
+        else:
+            saved_before_week = max(0.0, g["saved_now"] - g["week_added"])
+            to_go_w0 = max(0.0, target - saved_before_week)
+            if to_go_w0 <= 0:
+                g["week_quota"] = 0.0
+            else:
+                pace_w0 = goal_pace_preview(
+                    target, saved_before_week, g.get("due"), "target",
+                    now=max(w0, float(g.get("created") or w0)),
+                )
+                g["week_quota"] = pace_w0["per_week"]
+        g["week_met"] = (g["week_added"] >= g["week_quota"] - 0.5) if g["week_quota"] > 0 else True
     return rows
 
 
 def save_goal(name: str, target: float, saved: float = 0.0, due: float | None = None, account: str = "",
-              currency: str = "NGN", goal_id: int | None = None) -> int:
+              currency: str = "NGN", goal_id: int | None = None, kind: str = "saving",
+              cycle: str = "target") -> int:
     _ensure()
+    kind = (kind or "saving").strip().lower()
+    if kind not in ("saving", "income"):
+        kind = "saving"
+    cycle = (cycle or "target").strip().lower()
+    if cycle not in ("target", "weekly", "monthly"):
+        cycle = "target"
     with _lock, store.db() as con:
         if goal_id:
-            con.execute("UPDATE fin_goals SET name=?, target=?, saved=?, due=?, account=?, currency=? WHERE id=?",
-                        (name, target, saved, due, account or "", currency, goal_id))
+            old = con.execute("SELECT saved, currency FROM fin_goals WHERE id=?", (goal_id,)).fetchone()
+            con.execute(
+                "UPDATE fin_goals SET name=?, target=?, saved=?, due=?, account=?, currency=?, kind=?, cycle=? WHERE id=?",
+                (name, float(target), float(saved or 0.0), due, account or "", currency, kind, cycle, goal_id),
+            )
+            if old is not None and not account:
+                delta = float(saved or 0.0) - float(old["saved"] or 0.0)
+                if delta > 0:
+                    con.execute(
+                        "INSERT INTO fin_goal_logs(goal_id, amount, currency, ts, note) VALUES(?,?,?,?,?)",
+                        (goal_id, delta, currency, time.time(), "updated"),
+                    )
             return goal_id
-        cur = con.execute("INSERT INTO fin_goals(name, target, saved, due, account, currency, created) "
-                          "VALUES(?,?,?,?,?,?,?)", (name, target, saved, due, account or "", currency, time.time()))
-        return cur.lastrowid
+        now = time.time()
+        cur = con.execute(
+            "INSERT INTO fin_goals(name, target, saved, due, account, currency, kind, cycle, created) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (name, float(target), float(saved or 0.0), due, account or "", currency, kind, cycle, now),
+        )
+        gid = cur.lastrowid
+        # For recurring weekly/monthly goals, an initial "saved this period" amount counts in the current period
+        if cycle in ("weekly", "monthly") and float(saved or 0.0) > 0 and not account:
+            con.execute(
+                "INSERT INTO fin_goal_logs(goal_id, amount, currency, ts, note) VALUES(?,?,?,?,?)",
+                (gid, float(saved), currency, now, "initial"),
+            )
+        return gid
 
 
-def add_to_goal(goal_id: int, amount: float):
+def add_to_goal(goal_id: int, amount: float, note: str = ""):
     _ensure()
+    amt = float(amount or 0.0)
     with _lock, store.db() as con:
-        con.execute("UPDATE fin_goals SET saved=MAX(0, COALESCE(saved, 0) + ?) WHERE id=?", (amount, goal_id))
+        row = con.execute("SELECT currency FROM fin_goals WHERE id=?", (goal_id,)).fetchone()
+        cur = (row["currency"] if row else "NGN") or "NGN"
+        con.execute("UPDATE fin_goals SET saved=MAX(0, COALESCE(saved, 0) + ?) WHERE id=?", (amt, goal_id))
+        if abs(amt) > 0:
+            con.execute(
+                "INSERT INTO fin_goal_logs(goal_id, amount, currency, ts, note) VALUES(?,?,?,?,?)",
+                (goal_id, amt, cur, time.time(), note or "deposit"),
+            )
 
 
 def delete_goal(goal_id: int):
     _ensure()
     with _lock, store.db() as con:
+        con.execute("DELETE FROM fin_goal_logs WHERE goal_id=?", (goal_id,))
         con.execute("DELETE FROM fin_goals WHERE id=?", (goal_id,))
+
+
+def goals_include_expenses() -> bool:
+    return (store.get_setting("fin_goals_include_expenses", "1") or "1") == "1"
+
+
+def set_goals_include_expenses(include: bool):
+    store.set_setting("fin_goals_include_expenses", "1" if include else "0")
+
+
+def earnings_plan(usd_ngn: float | None = None, window: str = "this week") -> dict:
+    """Aggregate all active saving plans & financial goals into exact daily, weekly, and monthly required
+    earnings (in NGN) and evaluate whether the weekly financial goal has been met."""
+    _ensure()
+    rate = float(usd_ngn or _default_usd_ngn())
+    gs = goals(usd_ngn=rate)
+    inc_exp = goals_include_expenses()
+
+    saving_day = saving_week = saving_month = 0.0
+    income_day = income_week = income_month = 0.0
+    saving_week_quota = income_week_quota = 0.0
+    active_goals = []
+    done_count = 0
+
+    for g in gs:
+        is_recurring = g["cycle"] in ("weekly", "monthly")
+        if g["done"] and not is_recurring:
+            done_count += 1
+            continue
+        if g["done"] and is_recurring:
+            done_count += 1
+        active_goals.append(g)
+        cur = g["currency"]
+        # Steady plan rate for recurring goals; forward-looking remaining rate for target-date goals
+        if g["cycle"] == "weekly":
+            gd, gw, gm = g["target"] / 7.0, g["target"], g["target"] * (30.4375 / 7.0)
+        elif g["cycle"] == "monthly":
+            gd, gw, gm = g["target"] / 30.4375, (g["target"] / 30.4375) * 7.0, g["target"]
+        else:
+            gd, gw, gm = g["per_day"], g["per_week"], g["per_month"]
+        d_ngn = _fx_to_ngn(gd, cur, rate)
+        w_ngn = _fx_to_ngn(gw, cur, rate)
+        m_ngn = _fx_to_ngn(gm, cur, rate)
+        wq_ngn = _fx_to_ngn(g["week_quota"], cur, rate)
+        if g["kind"] == "income":
+            income_day += d_ngn
+            income_week += w_ngn
+            income_month += m_ngn
+            income_week_quota += wq_ngn
+        else:
+            saving_day += d_ngn
+            saving_week += w_ngn
+            saving_month += m_ngn
+            saving_week_quota += wq_ngn
+
+    # Monthly budget / recurring bills baseline (optional overhead on top of saving plans)
+    bs = budgets()
+    subs = subscriptions()
+    budget_month = sum(float(b["amount"] or 0.0) for b in bs)
+    sub_month = sum(
+        _fx_to_ngn(float(s["amount"] or 0.0), s["currency"], rate)
+        * {"weekly": 30.4375 / 7.0, "monthly": 1.0, "yearly": 1.0 / 12.0}.get(s["cycle"], 1.0)
+        for s in subs if s.get("amount")
+    )
+    has_sub_budget = any(b["category"] == "Subscriptions" for b in bs)
+    overhead_month = (budget_month + (0.0 if has_sub_budget else sub_month)) if (inc_exp and saving_month > 0) else 0.0
+    overhead_day = overhead_month / 30.4375
+    overhead_week = overhead_day * 7.0
+
+    # Saving comes out of income: if user set both an Income Goal and a Saving Plan, take max(income, saving + overhead)
+    has_goals = bool(gs)
+    if active_goals:
+        need_day = max(income_day, saving_day + overhead_day)
+        need_week = max(income_week, saving_week + overhead_week)
+        need_month = max(income_month, saving_month + overhead_month)
+        week_target = max(income_week_quota, saving_week_quota + overhead_week)
+    else:
+        need_day = need_week = need_month = week_target = 0.0
+
+    w0, w1, w_label = period(window)
+    w_end = w1 if w1 else (w0 + 7 * 86400)
+    tx_week = [r for r in transactions(w0, w1, limit=100000) if not r["own"]]
+    week_earned_tx = sum(_fx_to_ngn(r["amount"], r["currency"], rate) for r in tx_week if r["direction"] == "in")
+    week_spent_tx = sum(_fx_to_ngn(r["amount"], r["currency"], rate) for r in tx_week if r["direction"] == "out")
+
+    with store.db() as con:
+        q_logs = "SELECT g.kind, g.account, l.amount, l.currency FROM fin_goal_logs l JOIN fin_goals g ON g.id = l.goal_id WHERE l.ts >= ?"
+        q_args: list = [w0]
+        if w1:
+            q_logs += " AND l.ts < ?"
+            q_args.append(w1)
+        w_logs = [dict(r) for r in con.execute(q_logs, q_args)]
+
+    manual_income_week = sum(
+        _fx_to_ngn(x["amount"], x["currency"], rate) for x in w_logs if (x.get("kind") or "saving") == "income"
+    )
+    manual_saving_week = sum(
+        _fx_to_ngn(x["amount"], x["currency"], rate) for x in w_logs
+        if (x.get("kind") or "saving") == "saving" and not x.get("account")
+    )
+    linked_keys = {g["account"] for g in gs if g.get("kind") != "income" and g.get("account")}
+    linked_saving_week = sum(
+        _fx_to_ngn(r["amount"], r["currency"], rate) for r in tx_week
+        if r["direction"] == "in" and r["account"] in linked_keys
+    )
+
+    week_earned = week_earned_tx + manual_income_week
+    week_saved = manual_saving_week + linked_saving_week
+
+    # Progress against weekly target:
+    # - When overhead or income goals are active, compare total money earned this week (or manual deposits if higher)
+    # - When purely tracking saving plans without overhead, either earning the target OR depositing into saving plans satisfies it
+    if income_week_quota > 0 or overhead_week > 0:
+        week_progress = max(week_earned, manual_saving_week if week_earned_tx == 0 else 0.0)
+    else:
+        week_progress = max(week_earned, week_saved)
+
+    now_dt = dt.datetime.now()
+    if window == "this week":
+        days_left_in_week = max(1, 7 - now_dt.weekday())
+    else:
+        days_left_in_week = 0
+
+    week_met = bool(week_target > 0 and week_progress >= week_target - 0.5)
+    week_pct = min(1.0, week_progress / week_target) if week_target > 0 else (1.0 if done_count and has_goals else 0.0)
+    week_shortfall = max(0.0, week_target - week_progress)
+    week_surplus = max(0.0, week_progress - week_target)
+    daily_to_catch_up = (week_shortfall / days_left_in_week) if (days_left_in_week > 0 and week_shortfall > 0) else 0.0
+
+    if not has_goals:
+        headline = "No saving plans or financial goals yet."
+        reminder_title = "Set a financial goal"
+        reminder_body = "Add a saving plan or financial goal in Finance Hub to see your daily, weekly, and monthly targets."
+        spoken = reminder_body
+    elif week_target <= 0:
+        headline = f"All {len(gs)} goal{'s' if len(gs) != 1 else ''} reached!"
+        reminder_title = "Financial goals reached"
+        reminder_body = "Every active financial goal has been completed. Well done!"
+        spoken = reminder_body
+    elif week_met:
+        extra = f" (+{fmt(week_surplus)} ahead)" if week_surplus >= 100 else ""
+        when_lbl = "this week" if window == "this week" else "last week"
+        headline = f"Weekly goal met · {fmt(week_progress, short=True)} of {fmt(week_target, short=True)}{extra}"
+        reminder_title = "Weekly financial goal met!" if window == "this week" else "Last week's financial goal met!"
+        reminder_body = (
+            f"You hit {fmt(week_progress)} {when_lbl} against your {fmt(week_target)} target{extra}."
+        )
+        spoken = (
+            f"Good news: you have met your financial goal for {when_lbl}. "
+            f"You reached {say_amount(week_progress)} against your target of {say_amount(week_target)}."
+        )
+    else:
+        when_lbl = "this week" if window == "this week" else "last week"
+        catch_txt = (
+            f" · {fmt(daily_to_catch_up, short=True)}/day for {days_left_in_week}d left"
+            if days_left_in_week > 0 else ""
+        )
+        headline = f"{fmt(week_progress, short=True)} of {fmt(week_target, short=True)} ({week_pct * 100:.0f}%) · {fmt(week_shortfall, short=True)} left{catch_txt}"
+        reminder_title = "Weekly financial goal check-in" if window == "this week" else "Last week's financial goal recap"
+        if window == "this week":
+            reminder_body = (
+                f"You're at {fmt(week_progress)} of {fmt(week_target)} ({week_pct * 100:.0f}%). "
+                f"You need {fmt(week_shortfall)} more ({fmt(daily_to_catch_up)}/day over {days_left_in_week} "
+                f"day{'s' if days_left_in_week != 1 else ''})."
+            )
+            spoken = (
+                f"Weekly financial goal check-in: you haven't met your goal for this week yet. "
+                f"You're at {say_amount(week_progress)} out of {say_amount(week_target)}, with "
+                f"{say_amount(week_shortfall)} still needed, or about {say_amount(daily_to_catch_up)} a day."
+            )
+        else:
+            reminder_body = (
+                f"Last week closed at {fmt(week_progress)} of {fmt(week_target)} ({fmt(week_shortfall)} short). "
+                f"This week's target is {fmt(need_week)} ({fmt(need_day)}/day)."
+            )
+            spoken = (
+                f"Last week you reached {say_amount(week_progress)} out of your {say_amount(week_target)} financial goal, "
+                f"falling short by {say_amount(week_shortfall)}. This week's target is {say_amount(need_week)}."
+            )
+
+    return {
+        "has_goals": has_goals,
+        "goals": gs,
+        "active_count": len(active_goals),
+        "done_count": done_count,
+        "include_expenses": inc_exp,
+        "saving_day": saving_day,
+        "saving_week": saving_week,
+        "saving_month": saving_month,
+        "income_day": income_day,
+        "income_week": income_week,
+        "income_month": income_month,
+        "overhead_month": overhead_month,
+        "need_day": need_day,
+        "need_week": need_week,
+        "need_month": need_month,
+        "week_target": week_target,
+        "week_progress": week_progress,
+        "week_earned": week_earned,
+        "week_saved": week_saved,
+        "week_spent": week_spent_tx,
+        "week_pct": week_pct,
+        "week_met": week_met,
+        "week_shortfall": week_shortfall,
+        "week_surplus": week_surplus,
+        "days_left_in_week": days_left_in_week,
+        "daily_to_catch_up": daily_to_catch_up,
+        "headline": headline,
+        "reminder_title": reminder_title,
+        "reminder_body": reminder_body,
+        "spoken": spoken,
+    }
+
+
+def check_weekly_goal_reminder(now: float | None = None, usd_ngn: float | None = None,
+                               force: bool = False) -> dict | None:
+    """Return a weekly goal reminder payload when due (instant goal-met milestone, Friday pace check-in,
+    Sunday evening weekly verdict, or Monday morning recap if Sunday was missed), or when force=True."""
+    _ensure()
+    now_t = time.time() if now is None else now
+    lt = dt.datetime.fromtimestamp(now_t)
+    ep = earnings_plan(usd_ngn=usd_ngn, window="this week")
+    if not ep["has_goals"] or (ep["week_target"] <= 0 and not force):
+        return None if not force else ep
+
+    if force:
+        return {
+            "slot": f"manual:{int(now_t)}",
+            "title": ep["reminder_title"],
+            "body": ep["reminder_body"],
+            "spoken": ep["spoken"],
+            "met": ep["week_met"],
+            "plan": ep,
+        }
+
+    iso_y, iso_w, iso_d = lt.isocalendar()
+    wk_key = f"{iso_y}-W{iso_w:02d}"
+    import json as _json
+    try:
+        seen = set(_json.loads(store.get_setting("fin_weekly_goal_reminders", "[]") or "[]"))
+    except Exception:
+        seen = set()
+
+    def _mark(tag: str, payload: dict) -> dict:
+        seen.add(tag)
+        trimmed = sorted(seen)[-24:]
+        store.set_setting("fin_weekly_goal_reminders", _json.dumps(trimmed))
+        return payload
+
+    # 1. Instant celebration the moment the user crosses 100% of this week's financial goal
+    met_tag = f"{wk_key}:met"
+    if ep["week_met"] and met_tag not in seen:
+        return _mark(met_tag, {
+            "slot": met_tag,
+            "title": ep["reminder_title"],
+            "body": ep["reminder_body"],
+            "spoken": ep["spoken"],
+            "met": True,
+            "plan": ep,
+        })
+
+    # 2. Sunday evening (>= 18:00) end-of-week met / not-met verdict
+    end_tag = f"{wk_key}:end"
+    if iso_d == 7 and lt.hour >= 18 and end_tag not in seen:
+        return _mark(end_tag, {
+            "slot": end_tag,
+            "title": ep["reminder_title"],
+            "body": ep["reminder_body"],
+            "spoken": ep["spoken"],
+            "met": ep["week_met"],
+            "plan": ep,
+        })
+
+    # 3. Monday morning/midday (07:00-15:00) catch-up recap if laptop was off Sunday evening
+    if iso_d == 1 and 7 <= lt.hour <= 15:
+        prev_dt = lt - dt.timedelta(days=2)
+        py, pw, _ = prev_dt.isocalendar()
+        prev_end_tag = f"{py}-W{pw:02d}:end"
+        if prev_end_tag not in seen:
+            prev_ep = earnings_plan(usd_ngn=usd_ngn, window="last week")
+            if prev_ep["has_goals"] and prev_ep["week_target"] > 0:
+                return _mark(prev_end_tag, {
+                    "slot": prev_end_tag,
+                    "title": prev_ep["reminder_title"],
+                    "body": prev_ep["reminder_body"],
+                    "spoken": prev_ep["spoken"],
+                    "met": prev_ep["week_met"],
+                    "plan": prev_ep,
+                })
+
+    # 4. Friday afternoon/evening (>= 16:00) pace check-in before the weekend
+    fri_tag = f"{wk_key}:fri"
+    if iso_d == 5 and lt.hour >= 16 and fri_tag not in seen:
+        return _mark(fri_tag, {
+            "slot": fri_tag,
+            "title": ep["reminder_title"],
+            "body": ep["reminder_body"],
+            "spoken": ep["spoken"],
+            "met": ep["week_met"],
+            "plan": ep,
+        })
+
+    return None
 
 
 # ------------------------------------------------------------------ subscriptions
@@ -1389,11 +1917,25 @@ def context_text() -> str:
             lines.append("Monthly budgets: " + "; ".join(
                 f"{b['category']} {fmt(b['spent'])} spent of {fmt(b['amount'])}"
                 + (f" (over by {fmt(-b['left'])})" if b["left"] < 0 else f" ({fmt(b['left'])} left)") for b in bs))
-        gs = goals()
+        ep = earnings_plan()
+        gs = ep["goals"]
         if gs:
-            lines.append("Savings goals: " + "; ".join(
-                f"{g['name']} {fmt(g['saved_now'], g['currency'])} of {fmt(g['target'], g['currency'])}"
+            lines.append("Saving plans & financial goals: " + "; ".join(
+                f"{g['name']} ({g['kind']}, {g['cycle']}): {fmt(g['saved_now'], g['currency'])} of {fmt(g['target'], g['currency'])}"
+                + (f" — needs {fmt(g['per_day'], g['currency'])}/day, {fmt(g['per_week'], g['currency'])}/week, {fmt(g['per_month'], g['currency'])}/month"
+                   if not g["done"] or g["cycle"] != "target" else " (reached)")
                 + (f", by {time.strftime('%d %b %Y', time.localtime(g['due']))}" if g["due"] else "") for g in gs))
+            lines.append(
+                f"Total required to make across active goals: {fmt(ep['need_day'])}/day, "
+                f"{fmt(ep['need_week'])}/week, {fmt(ep['need_month'])}/month"
+                + (f" (includes {fmt(ep['overhead_month'])}/month budget & bills)" if ep["overhead_month"] > 0 else "")
+            )
+            lines.append(
+                f"Weekly financial goal status: {'MET' if ep['week_met'] else 'NOT MET YET'} — "
+                f"{fmt(ep['week_progress'])} of {fmt(ep['week_target'])} ({ep['week_pct'] * 100:.0f}%)"
+                + (f", {fmt(ep['week_shortfall'])} still needed ({fmt(ep['daily_to_catch_up'])}/day)"
+                   if not ep["week_met"] and ep["week_target"] > 0 else "")
+            )
     except Exception:
         pass
     if s["recent"]:

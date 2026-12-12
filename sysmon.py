@@ -100,29 +100,34 @@ def _read_proc_samples() -> dict[int, tuple[str, int, int]]:
         except Exception:
             return {}
     out: dict[int, tuple[str, int, int]] = {}
-    for entry in os.scandir("/proc"):
-        if not entry.name.isdigit():
-            continue
-        pid = int(entry.name)
-        stat = _read_text(Path(entry.path) / "stat")
-        if not stat:
-            continue
-        rparen = stat.rfind(")")
-        lparen = stat.find("(")
-        if lparen < 0 or rparen < 0:
-            continue
-        comm = stat[lparen + 1:rparen]
-        fields = stat[rparen + 2:].split()
-        if len(fields) < 22:
-            continue
-        try:
-            utime = int(fields[11])
-            stime = int(fields[12])
-            rss_pages = int(fields[21])
-        except ValueError:
-            continue
-        rss_kb = (rss_pages * _PAGE_SIZE) // 1024
-        out[pid] = (comm, utime + stime, rss_kb)
+    page_kb = _PAGE_SIZE
+    with os.scandir("/proc") as it:
+        for entry in it:
+            name = entry.name
+            if not (name[0].isdigit() and name.isdigit()):
+                continue
+            try:
+                with open(f"/proc/{name}/stat", "rb") as f:
+                    stat = f.read(320)
+            except OSError:
+                continue
+            if not stat:
+                continue
+            rparen = stat.rfind(b")")
+            lparen = stat.find(b"(")
+            if lparen < 0 or rparen < 0:
+                continue
+            comm = stat[lparen + 1:rparen].decode("utf-8", "replace")
+            fields = stat[rparen + 2:].split()
+            if len(fields) < 22:
+                continue
+            try:
+                utime = int(fields[11])
+                stime = int(fields[12])
+                rss_pages = int(fields[21])
+            except ValueError:
+                continue
+            out[int(name)] = (comm, utime + stime, (rss_pages * page_kb) >> 10)
     return out
 
 
