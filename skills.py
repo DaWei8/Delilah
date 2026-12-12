@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 
 import config
 import context
+import paths
 import gcal
 import store
 from when import When, extract_when, fmt_duration, parse_duration, clock
@@ -226,7 +227,7 @@ class Skills:
         res = gcal.add_event(title.strip(), start.timestamp(), end.timestamp(), location.strip(), all_day=all_day)
         if not res.get("ok"):
             return Result(f"I couldn't add that to your calendar: {res.get('error', 'unknown error')}", "error", "error")
-        where = " (saved offline; it'll sync when GNOME Calendar is reachable)" if res.get("local") else ""
+        where = " (saved offline; it'll sync when calendar sync is reachable)" if res.get("local") else ""
         dest = "your Google Calendar" if self._is_google(res.get("calendar", "")) else "your calendar"
         msg = f"Added {title.strip()} to {dest} for {w.spoken() if not all_day else w.spoken() + ', all day'}{where}."
         if clash:
@@ -2058,7 +2059,7 @@ class Skills:
         if self.stream_speak_cb:
             prompt = (
                 f"{_who().capitalize() if _who() == 'the user' else _who()} just asked you to tell them about yourself. Speak warmly in first person (I/me) "
-                "in 2 to 4 natural, charming spoken sentences reflecting your personality below "
+                f"in 2 to 4 natural, charming spoken sentences reflecting your personality below (you are running locally on {paths.os_label()}) "
                 "(plain English, no bullet points or markdown):\n\n"
                 f"{ptxt}"
             )
@@ -2399,7 +2400,7 @@ class Skills:
             kb.add_source(str(p))
         except Exception:
             pass
-        subprocess.Popen(["xdg-open", str(p)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        paths.open_url_or_path(p)
         return Result("Opened your personal profile. Add your CV, projects, and preferences there.", "success", "done")
 
     def send_email_msg(self, recipient: str = "", subject: str = "", body: str = "") -> Result:
@@ -2704,8 +2705,7 @@ class Skills:
         if re.search(r"\b(?:open|show)\s+(?:my\s+)?(?:voice\s+)?memos\b", low):
             import memos
             memos.MEMO_DIR.mkdir(parents=True, exist_ok=True)
-            subprocess.Popen(["xdg-open", str(memos.MEMO_DIR)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             start_new_session=True)
+            paths.open_url_or_path(memos.MEMO_DIR)
             return Result("Opening your memos.", "success")
         # meeting notes
         if re.search(r"\b(?:take|taking|start(?: taking)?|begin)\s+(?:meeting\s+)?notes\b|\brecord (?:this|the|my) "

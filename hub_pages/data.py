@@ -29,8 +29,7 @@ class DataPage(Page):
 
     def __init__(self):
         super().__init__()
-        self.actions.addWidget(ui.button("Open data folder", "", lambda: subprocess.Popen(
-            ["xdg-open", str(paths.data_dir())], start_new_session=True), ico="folder"))
+        self.actions.addWidget(ui.button("Open data folder", "", lambda: paths.open_url_or_path(paths.data_dir()), ico="folder"))
         self.t_files = kit.StatTile("On this computer", "data", "accent")
         self.t_cache = kit.StatTile("Learned shortcuts", "spark", "info")
         self.t_events = kit.StatTile("Latest activity", "logs", "good")
@@ -38,7 +37,7 @@ class DataPage(Page):
 
         box, v, self.files_note = kit.panel("Storage")
         self.storage = kit.ItemList(col_w=150)
-        self.storage.clicked.connect(lambda f: subprocess.Popen(["xdg-open", str(f.parent)], start_new_session=True))
+        self.storage.clicked.connect(lambda f: paths.open_url_or_path(f.parent))
         v.addWidget(self.storage)
         self.body.addWidget(box)
 

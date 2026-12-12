@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (
 )
 
 import config
+import paths
 import ui_kit as ui
 from ui_kit import C, EmptyState, IconButton, Segmented, text
 
@@ -136,8 +137,7 @@ class SettingsPage(Page):
         self.actions.addWidget(ui.button("Cloud Boost", "ghost", self._configure_cloud, ico="spark"))
         self.actions.addWidget(ui.button("Restart Delilah", "primary", self._restart, ico="refresh"))
         self.actions.addWidget(ui.overflow_menu(self, [("Open settings file (advanced)", self._edit),
-                                                       ("Open settings folder", lambda: subprocess.Popen(
-                                                           ["xdg-open", str(config.USER_CONFIG.parent)], start_new_session=True))]))
+                                                       ("Open settings folder", lambda: paths.open_url_or_path(config.USER_CONFIG.parent))]))
         self._pending: set[str] = set()
         self._flush: dict[str, object] = {}      # key -> a save that is waiting on its debounce timer
         self._rows: dict[str, QWidget] = {}
@@ -401,7 +401,7 @@ class SettingsPage(Page):
         if not p.exists():
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(self.TEMPLATE)
-        subprocess.Popen(["xdg-open", str(p)], start_new_session=True)
+        paths.open_url_or_path(p)
 
     def _on_notif_mode_changed(self):
         _build_notif_mode_buttons(self.notif_mode_box, self, self._on_notif_mode_changed, surface="raised")
@@ -623,13 +623,51 @@ class SettingsPage(Page):
         QTimer.singleShot(400, QApplication.instance().quit)
 
     def _restart(self):
+        import os
+        import shutil
         self._flush_pending()
-        if subprocess.run(["systemctl", "--user", "is-enabled", "delilah.service"],
-                          capture_output=True).returncode == 0:
-            subprocess.Popen(["systemctl", "--user", "restart", "delilah.service"], start_new_session=True)
-        else:
-            subprocess.Popen(["bash", "-c", f"'{config.BASE}/stop.sh'; sleep 1; setsid '{config.BASE}/run.sh' >/dev/null 2>&1 &"],
-                             start_new_session=True)
+        try:
+            if sys.platform == "darwin":
+                uid = os.getuid() if hasattr(os, "getuid") else 501
+                plist = Path.home() / "Library" / "LaunchAgents" / "com.delilah.assistant.plist"
+                if plist.is_file() and shutil.which("launchctl"):
+                    subprocess.Popen(
+                        ["launchctl", "kickstart", "-k", f"gui/{uid}/com.delilah.assistant"],
+                        start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    )
+                else:
+                    from hub_pages.common import send_to_delilah
+                    send_to_delilah("stop listening")
+                    relaunch = (
+                        "import subprocess, sys, time; time.sleep(1.2); "
+                        f"subprocess.Popen([sys.executable, {str(config.BASE / 'assistant.py')!r}], "
+                        "start_new_session=True)"
+                    )
+                    subprocess.Popen([sys.executable, "-c", relaunch], start_new_session=True,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            elif sys.platform == "win32":
+                from hub_pages.common import send_to_delilah
+                send_to_delilah("stop listening")
+                flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                relaunch = (
+                    "import subprocess, sys, time; time.sleep(1.2); "
+                    f"subprocess.Popen([sys.executable, {str(config.BASE / 'assistant.py')!r}], "
+                    f"creationflags={flags})"
+                )
+                subprocess.Popen([sys.executable, "-c", relaunch], creationflags=flags,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            elif shutil.which("systemctl") and subprocess.run(
+                ["systemctl", "--user", "is-enabled", "delilah.service"], capture_output=True
+            ).returncode == 0:
+                subprocess.Popen(["systemctl", "--user", "restart", "delilah.service"], start_new_session=True)
+            else:
+                subprocess.Popen(
+                    ["bash", "-c", f"'{config.BASE}/stop.sh'; sleep 1; setsid '{config.BASE}/run.sh' >/dev/null 2>&1 &"],
+                    start_new_session=True,
+                )
+        except Exception as e:
+            self.toast(f"Couldn't restart automatically: {e}")
+            return
         self._pending.clear()
         self.restart_bar.hide()
         self.toast("Restarting Delilah…")
@@ -765,13 +803,32 @@ class SettingsPage(Page):
             return
         self._health_t = time.time()
         running = assistant_running()
-        try:
-            ext = subprocess.run(["gdbus", "call", "--session", "--dest", "org.delilah.Context", "--object-path",
-                                  "/org/delilah/Context", "--method", "org.delilah.Context.FocusedWindow"],
-                                 capture_output=True, timeout=2).returncode == 0
-        except Exception:
-            ext = False
-        cal = (config.BASE / "vendor" / "gi" / "ECal-2.0.typelib").exists()
+        is_linux = sys.platform.startswith("linux")
+        if is_linux:
+            try:
+                ext = subprocess.run(["gdbus", "call", "--session", "--dest", "org.delilah.Context", "--object-path",
+                                      "/org/delilah/Context", "--method", "org.delilah.Context.FocusedWindow"],
+                                     capture_output=True, timeout=2).returncode == 0
+            except Exception:
+                ext = False
+            win_detail = ("Delilah can see which app you're using." if ext else
+                          "Log out and back in once to switch on the GNOME extension.")
+            cal = (config.BASE / "vendor" / "gi" / "ECal-2.0.typelib").exists()
+            cal_label = "GNOME Calendar"
+            cal_detail = ("Connected. Events Delilah adds appear in GNOME Calendar." if cal else
+                          "Calendar support files are missing (vendor/gi); local & Google Calendar sync still work.")
+        else:
+            ext = True
+            win_detail = f"Active natively on {paths.os_label()}."
+            import gcal
+            gst = gcal.status()
+            cal = True
+            cal_label = "Calendar"
+            cal_detail = (
+                f"Connected to Google Calendar ({', '.join(gst.get('accounts') or [])})."
+                if gst.get("google")
+                else "Local calendar active. Connect Google Calendar in Apps or Planner to sync."
+            )
         kev = _kev_ok()
         import cloud_llm
         cprov = cloud_llm.active_provider()
@@ -782,14 +839,16 @@ class SettingsPage(Page):
             + (f" & screen vision{'' if vprov == cprov else ' (via ' + cname.get(vprov, vprov) + ')'}." if vprov else ".")
             if cprov else "100% Local (Qwen 1.5B). Optional: add a free Gemini/Groq/OpenRouter key via Cloud Boost."
         )
+        start_hint = "Open Delilah.app or click Restart Delilah." if sys.platform == "darwin" else (
+            "Open Delilah or click Restart Delilah." if sys.platform == "win32" else
+            "Start it with run.sh or Restart Delilah."
+        )
         checks = [
-            ("Assistant", running, "Listening for “Delilah”." if running else "Not running. Start it with run.sh or Restart Delilah."),
+            ("Assistant", running, "Listening for “Hey Delilah” or “Hey Sam”." if running else f"Not running. {start_hint}"),
             ("Local AI model", config.LLM_MODEL.exists(), f"{config.LLM_MODEL.name}, running on this computer."),
             ("Cloud Boost", True if cprov else None, cloud_detail),
-            ("Window awareness", ext, "Delilah can see which app you're using." if ext else
-             "Log out and back in once to switch on the GNOME extension."),
-            ("GNOME Calendar", cal, "Connected. Events Delilah adds appear in GNOME Calendar." if cal else
-             "Calendar support files are missing (vendor/gi)."),
+            ("Window awareness", ext, win_detail),
+            (cal_label, cal, cal_detail),
             ("Decision model (Kev)", True if kev else (None if not config.USE_KEV else False),
              "Running locally." if kev else ("Off. Turn on with use_kev = true." if not config.USE_KEV else
                                              "Not running yet; Delilah starts it.")),

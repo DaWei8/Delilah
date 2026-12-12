@@ -1857,15 +1857,15 @@ class MoneyPage(Page):
             except Exception:
                 boxes = []
             d.add_note("  ·  ".join(b["email"] for b in boxes) if boxes else "No Google account with Mail is connected yet.")
-            add_box = ui.button("Add another Google account", "ghost", lambda: subprocess.Popen(
-                ["gnome-control-center", "online-accounts"], start_new_session=True,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL), ico="plus")
+            open_google_sheet = []
+            add_box = ui.button("Connect / manage Google accounts", "ghost",
+                                lambda: (open_google_sheet.append(True), d.reject()), ico="plus")
             row = QHBoxLayout()
             row.addWidget(add_box)
             row.addStretch()
             d.form.addLayout(row)
-            d.form.addWidget(text("Add it in Settings → Online Accounts with Mail switched on. Delilah reads it from "
-                                  "the next check. Gmail accounts only.", "sheethint", wrap=True))
+            d.form.addWidget(text("Connect your Gmail account (App Password or OAuth) and Delilah reads finance "
+                                  "emails from the next check. Read-only, Gmail accounts only.", "sheethint", wrap=True))
             d.add_group("Already recognised")
             names = sorted({v[1] for v in f.BANKS.values()})
             d.add_note(f"{len(names)} banks and wallets ({', '.join(names[:8])}…), Bamboo deposits, withdrawals and "
@@ -1895,6 +1895,10 @@ class MoneyPage(Page):
                        hint="Leave empty to read every email from this sender that mentions an amount.")
             d.fit()
             vals = d.ask()
+            if open_google_sheet:
+                from hub_pages.common import open_google_connect_sheet
+                open_google_connect_sheet(self, lambda: self.refresh(True))
+                return
             if removed:
                 f.delete_source(removed[0])
                 ui.toast(self, "Removed. Transactions already recorded stay.")

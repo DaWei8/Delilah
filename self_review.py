@@ -143,7 +143,7 @@ def analyze_logs(hours: int = 24) -> dict:
     elif cal_local:
         suggestions.append((
             "app_access",
-            "Calendar events saved locally because GNOME Calendar wasn't reachable; connecting your calendar app keeps everything synced.",
+            "Calendar events were saved locally; connecting Google Calendar in Hub → Apps keeps everything synced across devices.",
         ))
     elif len(app_fails) >= 2:
         suggestions.append((

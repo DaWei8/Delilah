@@ -205,7 +205,7 @@ def run_youtube_plan(query: str, music_mode: bool = False, emit=None, cancel_ev=
         vstate = _wait_for_dom(play_js, timeout_sec=6.0)
         # If QtWebEngine lacks proprietary codecs and cannot start <video>, open directly in system browser
         if not vstate.get("ready") and state["video_url"]:
-            subprocess.Popen(["xdg-open", state["video_url"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            __import__("paths").open_url_or_path(state["video_url"])
         return True, f"Playing {state['video_title']} on {plat_name}."
 
     steps = [
@@ -241,7 +241,7 @@ def run_spotify_plan(query: str, emit=None, cancel_ev=None) -> tuple[bool, str]:
     def step_search(note):
         note("searching Spotify…")
         uri = "spotify:search:" + urllib.parse.quote(q)
-        subprocess.Popen(["xdg-open", uri], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        __import__("paths").open_url_or_path(uri)
         wait_s = 3.6 if state["cold_start"] else 2.5
         note("waiting for results…")
         time.sleep(wait_s)

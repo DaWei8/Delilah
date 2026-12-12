@@ -13,6 +13,7 @@ import time
 from collections import deque
 
 import config
+import paths
 
 _DBUS_MONITOR = shutil.which("dbus-monitor")
 _STRING_RE = re.compile(r'^\s{3}string "(.*)"\s*$')
@@ -1028,8 +1029,7 @@ def open_notification_source(info: dict, open_hub_fn=None) -> tuple[bool, str]:
         elif sys.platform == "darwin":
             subprocess.Popen(["open", gmail_url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         else:
-            subprocess.Popen(["xdg-open", gmail_url], start_new_session=True,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            paths.open_url_or_path(gmail_url)
         return True, "Mail"
 
     app_name = (info.get("app") or "").strip()
@@ -1117,8 +1117,7 @@ def open_notification_source(info: dict, open_hub_fn=None) -> tuple[bool, str]:
         elif sys.platform == "darwin":
             subprocess.Popen(["open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         else:
-            subprocess.Popen(["xdg-open", url], start_new_session=True,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            paths.open_url_or_path(url)
         return True, url
 
     # 4) Launch or focus via Delilah's AppIndex

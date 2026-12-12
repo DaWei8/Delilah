@@ -13,7 +13,7 @@ import ui_kit as ui
 from ui_kit import C, EmptyState, IconButton, Segmented, text
 
 from hub_pages import kit
-from hub_pages.common import Page, fmt_time, fmt_ts, run_bg, send_to_delilah
+from hub_pages.common import Page, fmt_time, fmt_ts, open_google_connect_sheet, run_bg, send_to_delilah
 from hub_pages.notifications_page import NotificationsPage, _linkify
 
 _SOURCES = [("all", "All"), ("messages", "Messages"), ("email", "Email"), ("alerts", "Alerts")]
@@ -29,6 +29,8 @@ class InboxPage(NotificationsPage):
         import mail_triage as mt
         import notifications as nt
         self.mt, self.nt = mt, nt
+        self.connect_btn = ui.button("Connect Gmail", "ghost", self._connect_gmail, ico="mail")
+        self.actions.addWidget(self.connect_btn)
         self.actions.addWidget(ui.button("Read to me", "primary", self._read_to_me, ico="speak"))
         self.mode = QComboBox()
         self.mode.setToolTip("Auto-reply mode: how Delilah handles incoming chat messages. "
@@ -110,7 +112,26 @@ class InboxPage(NotificationsPage):
         else:
             self.toast("Delilah isn't running. Start her, then try again.")
 
+    def _connect_gmail(self):
+        open_google_connect_sheet(self, self._after_google_connected)
+
+    def _after_google_connected(self):
+        import google_account
+        has_acct = bool(google_account.account(max_age=0))
+        self.connect_btn.setVisible(not has_acct)
+        if has_acct:
+            self._sync_now()
+        else:
+            self.refresh(True)
+
     def _sync_now(self):
+        import google_account
+        if not google_account.account(max_age=0):
+            self.connect_btn.setVisible(True)
+            self.status.setText("Connect Gmail above to triage unread email.")
+            self.status.setStyleSheet(f"color: {C['dim']};")
+            return
+        self.connect_btn.setVisible(False)
         if self._syncing:
             return
         self._syncing = True
@@ -131,8 +152,8 @@ class InboxPage(NotificationsPage):
 
     # ---- email actions --------------------------------------------------------------------
     def _open(self, r: dict):
-        subprocess.Popen(["xdg-open", self.mt.gmail_url(r)], start_new_session=True,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        import paths
+        paths.open_url_or_path(self.mt.gmail_url(r))
 
     def _speak(self, r: dict):
         line = f"From {r['from_name']}: {r['subject']}. {' '.join((r.get('snippet') or '').split()[:40])}"
@@ -162,11 +183,14 @@ class InboxPage(NotificationsPage):
     def refresh(self, force: bool = False):
         mt = self.mt
         self._sync_mode()
+        import google_account
+        has_acct = bool(google_account.account())
+        self.connect_btn.setVisible(not has_acct)
         if self._first:
             self._first = False
             from hub_pages.common import assistant_running
             # Delilah's live watcher keeps email fresh; without her (or on the very first visit) look now
-            if not assistant_running() or not mt.inbox(limit=1, unread_only=False):
+            if has_acct and (not assistant_running() or not mt.inbox(limit=1, unread_only=False)):
                 self._sync_now()
         mails = mt.inbox(limit=500)
         groups = mt.recent_messages(_MSG_HOURS)
@@ -205,7 +229,12 @@ class InboxPage(NotificationsPage):
         self.tiles["messages"].set(str(n_conv), "From the last day", tip="Show only chat messages")
         if not self._syncing:
             self.status.setStyleSheet("")
-            self.status.setText(f"Last new email {fmt_ts(newest)}" if newest else "")
+            if newest:
+                self.status.setText(f"Last new email {fmt_ts(newest)}")
+            elif not has_acct:
+                self.status.setText("Click 'Connect Gmail' above to link your Gmail inbox.")
+            else:
+                self.status.setText("")
         ui.clear_layout(self.list)
 
         if q:
@@ -400,8 +429,8 @@ class InboxPage(NotificationsPage):
             import apps
             run_bg(lambda: apps.launch(found), lambda _r: None)     # finding its window can take a second
         elif url:
-            subprocess.Popen(["xdg-open", url], start_new_session=True,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            import paths
+            paths.open_url_or_path(url)
         else:
             return False
         self.toast(f"Opening {name}.")
@@ -422,8 +451,8 @@ class InboxPage(NotificationsPage):
         elif key == "mute":
             self._mute_row(x["items"][0])
         elif key == "link":
-            subprocess.Popen(["xdg-open", self._first_url(x)], start_new_session=True,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            import paths
+            paths.open_url_or_path(self._first_url(x))
 
     def _move_menu(self, kind: str, x: dict):
         mt = self.mt

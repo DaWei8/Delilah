@@ -15,6 +15,7 @@ from pathlib import Path
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QFileDialog, QHBoxLayout, QWidget
 
+import paths
 import store
 import ui_kit as ui
 from ui_kit import C, text
@@ -486,7 +487,7 @@ class DevicesPage(Page):
         elif sys.platform == "darwin":
             subprocess.Popen(["open", folder], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         else:
-            subprocess.Popen(["xdg-open", folder], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            paths.open_url_or_path(folder)
 
     def _file_action(self, key: str, item):
         import phone_link

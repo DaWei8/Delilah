@@ -208,8 +208,8 @@ class NewsPage(Page):
 
     def _open(self, s: dict):
         if s and s.get("url"):
-            subprocess.Popen(["xdg-open", s["url"]], start_new_session=True,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            import paths
+            paths.open_url_or_path(s["url"])
 
     # ---- list --------------------------------------------------------------------------------
     def refresh(self, force: bool = False):

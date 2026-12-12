@@ -381,7 +381,7 @@ def sync(m=None) -> list[dict]:
     if own:
         acct = google_account.account()
         if not acct:
-            raise RuntimeError("No Google account with Mail is set up in GNOME Online Accounts.")
+            raise RuntimeError(google_account.NO_ACCOUNT_MSG)
         m = google_account._imap(acct)
         m.select("INBOX", readonly=True)
     try:

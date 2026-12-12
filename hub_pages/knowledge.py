@@ -68,11 +68,13 @@ class KnowledgePage(Page):
 
     def _open_hit(self, h):
         if not str(h["path"]).startswith("note://"):
-            subprocess.Popen(["xdg-open", h["path"]], start_new_session=True)
+            import paths
+            paths.open_url_or_path(h["path"])
 
     def _open_source(self, r):
         if r["kind"] != "note":
-            subprocess.Popen(["xdg-open", str(r["path"])], start_new_session=True)
+            import paths
+            paths.open_url_or_path(r["path"])
 
     def _search(self):
         q = self.q_in.text().strip()

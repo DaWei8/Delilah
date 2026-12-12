@@ -33,25 +33,8 @@ IS_WIN = sys.platform == "win32"
 # ---------------------------------------------------------------------------
 def open_target(target: str) -> bool:
     """Open a URL, file, or folder with the OS default handler."""
-    t = str(target or "").strip()
-    if not t:
-        return False
-    try:
-        if IS_WIN:
-            if t.startswith(("http://", "https://", "mailto:")):
-                webbrowser.open(t)
-            else:
-                os.startfile(t)  # type: ignore[attr-defined]
-            return True
-        subprocess.Popen(
-            ["xdg-open", t],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        return True
-    except Exception:
-        return False
+    import paths
+    return paths.open_url_or_path(target)
 
 
 # ---------------------------------------------------------------------------

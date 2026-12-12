@@ -35,6 +35,8 @@ profile.md
 personality.md
 calendar.json
 connected_apps.json
+google_accounts.json
+google_oauth_meta.json
 ignored_senders.json
 routines.json
 avatar_pos.json

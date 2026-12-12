@@ -12,7 +12,7 @@ from hub_pages.common import BUCKETS, Page, _parse_task, _reveal_settings, bucke
 
 class TodoPage(Page):
     title = "To-Do"
-    subtitle = "Your tasks, plus tasks from GNOME and Google. Say “Delilah, add buy bread to my list.”"
+    subtitle = "Your tasks, plus tasks synced with Google. Say “Hey Delilah, add buy bread to my list.”"
 
     def __init__(self):
         super().__init__()
@@ -54,10 +54,8 @@ class TodoPage(Page):
 
     # remote sources -------------------------------------------------------
     def _connect_gnome(self):
-        import gcal
-        gcal.connect_google()
-        self.toast("Settings → Online Accounts is opening: click Google, sign in, keep Calendar on.")
-        _reveal_settings(self)
+        from hub_pages.common import open_google_connect_sheet
+        open_google_connect_sheet(self, lambda: self.refresh(True))
 
     def _connect_google_tasks(self):
         import google_sync
