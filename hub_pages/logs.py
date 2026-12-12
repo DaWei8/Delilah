@@ -4,6 +4,7 @@ import subprocess
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import QCheckBox, QHBoxLayout, QPlainTextEdit
 
+import paths
 import ui_kit as ui
 from ui_kit import ACCENT, C, Segmented, esc
 
@@ -18,8 +19,7 @@ class LogsPage(Page):
 
     def __init__(self):
         super().__init__()
-        self.actions.addWidget(ui.button("Open log file", "", lambda: subprocess.Popen(
-            ["xdg-open", str(LOG_PATH)], start_new_session=True), ico="open"))
+        self.actions.addWidget(ui.button("Open log file", "", lambda: paths.open_url_or_path(LOG_PATH), ico="open"))
         self.t_lines = kit.StatTile("Lines", "logs", "accent")
         self.t_bad = kit.StatTile("Problems", "bell", "bad")
         self.t_last = kit.StatTile("Last line", "clock", "info")

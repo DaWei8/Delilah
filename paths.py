@@ -119,6 +119,55 @@ def tidy(p) -> str:
     return "~" + s[len(home):] if s.startswith(home) else s
 
 
+def os_label() -> str:
+    """Human-readable operating system name ('macOS', 'Windows', or 'Linux')."""
+    if sys.platform == "darwin":
+        return "macOS"
+    if sys.platform == "win32":
+        return "Windows"
+    return "Linux"
+
+
+def open_url_or_path(target) -> bool:
+    """Open a URL, URI, file, or folder in the user's default browser / file manager across all 3 OSes.
+    Never raises, so it is always safe to call directly from PyQt6 signal slots."""
+    t = str(target or "").strip()
+    if not t:
+        return False
+    try:
+        import subprocess
+        import webbrowser
+        if t.startswith("~"):
+            t = os.path.expanduser(t)
+        if sys.platform == "darwin":
+            subprocess.Popen(
+                ["open", t],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            return True
+        if sys.platform == "win32":
+            if t.startswith(("http://", "https://", "mailto:", "spotify:")):
+                return bool(webbrowser.open(t))
+            if hasattr(os, "startfile"):
+                os.startfile(t)  # type: ignore[attr-defined]
+                return True
+            return bool(webbrowser.open(t))
+        try:
+            subprocess.Popen(
+                ["xdg-open", t],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            return True
+        except OSError:
+            return bool(webbrowser.open(t))
+    except Exception:
+        return False
+
+
 def is_fresh() -> bool:
     """True when nobody has used Delilah here yet (no database), which is when first-run setup belongs."""
     return not data("delilah.db").exists()

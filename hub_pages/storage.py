@@ -52,10 +52,14 @@ def _open_folder(path: str, select: bool = False):
         subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return
     if select and shutil.which("nautilus"):
-        cmd = ["nautilus", "--select", path]
-    else:
-        cmd = ["xdg-open", path if os.path.isdir(path) else os.path.dirname(path)]
-    subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            subprocess.Popen(["nautilus", "--select", path], start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        except OSError:
+            pass
+    import paths as _paths
+    _paths.open_url_or_path(path if os.path.isdir(path) else os.path.dirname(path))
 
 
 class StorageSection(QWidget):

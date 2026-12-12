@@ -33,6 +33,7 @@ import time
 from pathlib import Path
 
 import config
+import paths
 import store
 
 PORT = int(getattr(config, "AUTOMATION_PORT", 8768))
@@ -655,10 +656,8 @@ class Engine:
                     self.notify(a["name"], txt or a["name"])
                 elif k == "open":
                     if re.match(r"^(https?://|www\.)", txt) or txt.startswith(("/", "~")):
-                        import subprocess
                         url = txt if not txt.startswith("www.") else "https://" + txt
-                        subprocess.Popen(["xdg-open", os.path.expanduser(url)], start_new_session=True,
-                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        paths.open_url_or_path(os.path.expanduser(url))
                     else:
                         self.open_target(txt)
                 elif k == "command":

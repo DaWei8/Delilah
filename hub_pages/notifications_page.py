@@ -242,8 +242,7 @@ class NotificationsPage(Page):
         urls = [u for r in items for u in re.findall(r"https?://[^\s<>\"')]+", r.get("body") or "", flags=re.I)]
         if urls:
             u0 = urls[0].rstrip(".,;:!?")
-            acts.insert(0, IconButton("open", "Open the latest link", lambda _=False, u=u0: subprocess.Popen(
-                ["xdg-open", u], start_new_session=True), size=28))
+            acts.insert(0, IconButton("open", "Open the latest link", lambda _=False, u=u0: __import__("paths").open_url_or_path(u), size=28))
 
         box = QWidget()
         bv = QVBoxLayout(box)

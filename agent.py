@@ -158,7 +158,9 @@ _TOOL_SYNONYMS: dict[str, set[str]] = {
     "open_hub": {"hub", "dashboard", "settings", "planner", "open"},
 }
 
-CORE_SYSTEM_PROMPT = """You are Delilah, a concise Linux voice assistant (Lagos, Nigeria).
+import paths
+
+CORE_SYSTEM_PROMPT = "You are Delilah, a concise " + paths.os_label() + """ voice assistant (Lagos, Nigeria).
 Output ONLY ONE compact single-line JSON object:
 {"action":"call","tool":"<tool_name>","args":{...},"text":""}
 {"action":"ask","tool":"","args":{},"text":"<short question>"}

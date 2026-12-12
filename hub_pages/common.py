@@ -340,12 +340,12 @@ def task_link_chip(t: dict) -> tuple[str, str, str] | None:
 
 def open_task_target(t: dict, widget=None):
     """Open a task's direct URL in browser, or jump to its source email/chat app."""
-    import subprocess
     import urllib.parse
+    import paths
     import store
     url = (t.get("url") or "").strip() or store.extract_url(t.get("title", ""))
     if url:
-        subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        paths.open_url_or_path(url)
         return
     origin = (t.get("origin") or "").strip()
     src = (t.get("source") or "").strip().lower()
@@ -354,7 +354,7 @@ def open_task_target(t: dict, widget=None):
     if src == "email" or origin.lower().startswith("gmail"):
         q = urllib.parse.quote(who or t.get("title", ""))
         g_url = f"https://mail.google.com/mail/u/0/#search/{q}"
-        subprocess.Popen(["xdg-open", g_url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        paths.open_url_or_path(g_url)
         return
     if origin:
         app_name = parts[0]
@@ -409,6 +409,8 @@ def _parse_task(t: str):
 def _reveal_settings(widget):
     """GNOME opens Settings *under* the focused Hub (background launches can't take focus).
     Without Delilah's shell extension to raise it, step the Hub aside so Settings shows."""
+    if not sys.platform.startswith("linux"):
+        return
     import gcal
 
     def _go():
@@ -417,6 +419,227 @@ def _reveal_settings(widget):
             if win is not None:
                 win.showMinimized()
     QTimer.singleShot(1500, _go)
+
+
+def open_google_connect_sheet(widget, on_changed=None):
+    """Cross-platform Google account setup sheet (Gmail App Password + Google Calendar iCal / OAuth2,
+    plus 1-click GNOME Online Accounts shortcut on Linux GNOME desktops)."""
+    from PyQt6.QtWidgets import QFileDialog, QHBoxLayout, QLineEdit, QVBoxLayout
+    import gcal
+    import google_account
+    import google_sync
+    import paths
+
+    while True:
+        d = ui.Sheet(
+            widget,
+            "Connect Google account",
+            "Link Gmail (for Inbox & Finance) and Google Calendar. Everything stays 100% local on this "
+            f"{paths.os_label()} computer — Gmail is opened read-only and nothing is ever sent automatically.",
+            ico="mail",
+            confirm="Connect & Verify",
+            cancel="Close",
+            width=540,
+            scroll=500,
+        )
+
+        # Connected accounts summary
+        local_rows = google_account.local_accounts()
+        goa_rows = google_account._list_goa_accounts() if google_account.has_gnome_online_accounts() else []
+        oa_on = google_sync.is_connected()
+        oa_email = google_sync.connected_email() if oa_on else ""
+
+        removed_email: list[str] = []
+        disconnected_oa: list[bool] = []
+        opened_goa: list[bool] = []
+        ran_oauth: list[bool] = []
+
+        if local_rows or goa_rows or oa_on:
+            d.add_group("Connected accounts")
+            for r in local_rows:
+                row = QHBoxLayout()
+                row.setSpacing(8)
+                col = QVBoxLayout()
+                col.setSpacing(1)
+                col.addWidget(ui.text(r["email"], "body"))
+                tags = []
+                if r.get("app_password"):
+                    tags.append("Gmail & Finance")
+                if r.get("ical_url"):
+                    tags.append("Google Calendar (iCal)")
+                col.addWidget(ui.text(" · ".join(tags) or "Saved locally", "sheethint"))
+                row.addLayout(col, 1)
+                row.addWidget(ui.IconButton(
+                    "trash",
+                    f"Disconnect {r['email']}",
+                    lambda _=False, em=r["email"]: (removed_email.append(em), d.reject()),
+                    size=30,
+                ))
+                d.form.addLayout(row)
+            if oa_on:
+                row = QHBoxLayout()
+                row.setSpacing(8)
+                col = QVBoxLayout()
+                col.setSpacing(1)
+                col.addWidget(ui.text(oa_email or "Google OAuth account", "body"))
+                col.addWidget(ui.text("Google Calendar, Tasks & Gmail (OAuth2)", "sheethint"))
+                row.addLayout(col, 1)
+                row.addWidget(ui.IconButton(
+                    "trash",
+                    "Disconnect Google OAuth",
+                    lambda _=False: (disconnected_oa.append(True), d.reject()),
+                    size=30,
+                ))
+                d.form.addLayout(row)
+            for g in goa_rows:
+                d.add_note(f"● {g['email']}  (linked via GNOME Online Accounts)")
+
+        # Linux GNOME 1-click option when available
+        if google_account.has_gnome_online_accounts():
+            d.add_group("GNOME Online Accounts (1-click on Linux)")
+            grow = QHBoxLayout()
+            grow.addWidget(ui.button(
+                "Open GNOME Online Accounts",
+                "ghost",
+                lambda: (opened_goa.append(True), d.reject()),
+                ico="open",
+            ))
+            grow.addStretch()
+            d.form.addLayout(grow)
+
+        # Direct cross-platform Gmail + Calendar setup (works on macOS, Windows, Linux with zero cloud keys)
+        prefill = local_rows[0] if local_rows else {}
+        d.add_group(
+            "Gmail & Calendar (works on macOS, Windows & Linux)",
+            ui.button(
+                "Create App Password ↗",
+                "ghost",
+                lambda: paths.open_url_or_path("https://myaccount.google.com/apppasswords"),
+            ),
+        )
+        d.add_text(
+            "email",
+            "Google / Gmail address",
+            "name@example.com",
+            value=prefill.get("email", ""),
+            required="Enter your Gmail address.",
+        )
+        pw_in = d.add_text(
+            "app_password",
+            "16-character Google App Password",
+            "abcd efgh ijkl mnop" if not prefill.get("app_password") else "Saved (leave blank to keep current)",
+            hint="Click 'Create App Password ↗' above (requires 2-Step Verification on your Google Account), "
+                 "name it 'Delilah', and paste the 16-letter code here.",
+        )
+        pw_in.setEchoMode(QLineEdit.EchoMode.Password)
+
+        cal_btn_row = QHBoxLayout()
+        cal_btn_row.addWidget(ui.button(
+            "Open Google Calendar Settings ↗",
+            "ghost",
+            lambda: paths.open_url_or_path("https://calendar.google.com/calendar/u/0/r/settings"),
+        ))
+        cal_btn_row.addStretch()
+        d.add_group("Google Calendar sync (optional)")
+        d.form.addLayout(cal_btn_row)
+        d.add_text(
+            "ical_url",
+            "Secret address in iCal format",
+            "https://calendar.google.com/calendar/ical/.../basic.ics",
+            value=prefill.get("ical_url", ""),
+            hint="In Google Calendar Settings → click your calendar on the left → scroll to 'Integrate calendar' → "
+                 "copy 'Secret address in iCal format' so Delilah can read your schedule.",
+        )
+
+        # Optional two-way OAuth Desktop Client JSON flow for power users
+        d.add_group("Two-way OAuth2 (optional advanced)")
+        oa_row = QHBoxLayout()
+        oa_row.setSpacing(8)
+
+        def _pick_and_run_oauth():
+            fn, _ = QFileDialog.getOpenFileName(
+                d, "Select Google OAuth Desktop Client JSON", str(Path.home()), "JSON files (*.json)"
+            )
+            if not fn:
+                return
+            ok, msg = google_sync.import_client_secrets(fn)
+            if not ok:
+                ui.toast(widget, msg)
+                return
+            ran_oauth.append(True)
+            d.reject()
+
+        if google_sync.CREDS_PATH.is_file():
+            oa_row.addWidget(ui.button(
+                "Sign in with Browser (OAuth)",
+                "ghost",
+                lambda: (ran_oauth.append(True), d.reject()),
+                ico="open",
+            ))
+        oa_row.addWidget(ui.button("Import OAuth client JSON…", "ghost", _pick_and_run_oauth))
+        oa_row.addStretch()
+        d.form.addLayout(oa_row)
+
+        d.fit()
+        vals = d.ask()
+
+        if removed_email:
+            google_account.remove_local_account(removed_email[0])
+            ui.toast(widget, f"Disconnected {removed_email[0]}.")
+            if on_changed:
+                on_changed()
+            continue
+        if disconnected_oa:
+            google_sync.disconnect_oauth()
+            ui.toast(widget, "Disconnected Google OAuth.")
+            if on_changed:
+                on_changed()
+            continue
+        if opened_goa:
+            gcal.connect_google()
+            _reveal_settings(widget)
+            ui.toast(widget, "GNOME Online Accounts opened — choose Google and sign in.")
+            if on_changed:
+                on_changed()
+            return
+        if ran_oauth:
+            ui.toast(widget, "Finish Google sign-in in your browser…")
+
+            def _oa_done(res):
+                if isinstance(res, Exception):
+                    ui.toast(widget, f"Google OAuth failed: {res}")
+                    return
+                ok, msg = res
+                ui.toast(widget, msg)
+                if ok and on_changed:
+                    on_changed()
+
+            run_bg(google_sync.connect_interactive, _oa_done)
+            return
+        if not vals:
+            return
+
+        ui.toast(widget, f"Verifying {vals['email']}…")
+
+        def _verify_and_save():
+            return google_account.save_local_account(
+                vals["email"],
+                app_password=vals.get("app_password", ""),
+                ical_url=vals.get("ical_url", ""),
+                verify_imap=True,
+            )
+
+        def _saved(res):
+            if isinstance(res, Exception):
+                ui.toast(widget, f"Couldn't connect Google account: {res}")
+                return
+            ok, msg = res
+            ui.toast(widget, msg)
+            if ok and on_changed:
+                on_changed()
+
+        run_bg(_verify_and_save, _saved)
+        return
 
 
 def _apply_notif_mode_choice(widget, mode_key: str, on_done=None):

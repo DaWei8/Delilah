@@ -335,25 +335,14 @@ def launch(app: App, force_new: bool = False):
 
 
 def web_search(query: str):
-    """Open search or news inside Delilah's built-in browser (fallback to xdg-open)."""
+    """Open search or news in the user's default browser."""
     from urllib.parse import quote_plus
+    import paths
     import threading
     import web_summary
 
     url = web_summary.news_url(query) if web_summary.NEWS_RE.search(query) else config.SEARCH_URL.format(quote_plus(query))
-
-    def _open_in_hub():
-        try:
-            import browser_client
-            res = browser_client.open_url(url)
-            if res and res.get("ok"):
-                return
-        except Exception:
-            pass
-        subprocess.Popen(["xdg-open", url], start_new_session=True,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-    threading.Thread(target=_open_in_hub, daemon=True).start()
+    threading.Thread(target=lambda: paths.open_url_or_path(url), daemon=True).start()
 
 
 if __name__ == "__main__":

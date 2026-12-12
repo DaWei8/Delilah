@@ -863,7 +863,7 @@ class Commander:
             except Exception:
                 pass
             if url:
-                subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                paths.open_url_or_path(url)
                 msg = "Opened the link in your browser."
                 emit("done", msg)
                 speak_async(msg)
@@ -3134,7 +3134,7 @@ def main_gui():
         elif kind == "explain":
             commander.handle("explain my clipboard")
         elif kind == "open_url" and txt:
-            subprocess.Popen(["xdg-open", txt], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            paths.open_url_or_path(txt)
             bus.sig.emit("done", "Opened link in browser.")
         elif kind == "convert_money" and txt:
             commander.handle(f"convert {txt} to naira")
@@ -3227,9 +3227,7 @@ def main_gui():
         commander.timers.add_in(secs, lbl, kind="timer"),
         ov.set_timer_info(active_timer_info(time.time())),
     ))
-    ov.meeting_join_requested.connect(lambda url: subprocess.Popen(
-        ["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True
-    ))
+    ov.meeting_join_requested.connect(lambda url: paths.open_url_or_path(url))
 
     def _on_shelf_dropped(items: list):
         for it in items:
@@ -3245,7 +3243,7 @@ def main_gui():
         if cmd == "__join_rec__":
             mt = ov._meeting_info or {}
             if mt.get("url"):
-                subprocess.Popen(["xdg-open", mt["url"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                paths.open_url_or_path(mt["url"])
             commander.skills.start_meeting_notes()
         elif cmd == "__start_rec__":
             commander.skills.start_meeting_notes()
@@ -3289,7 +3287,7 @@ def main_gui():
                 clip_ring.clear()
                 bus.smart_sig.emit("clip", clip_ring.snapshot(), False)
             elif akey == "open_url" and isinstance(payload, str):
-                subprocess.Popen(["xdg-open", payload], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                paths.open_url_or_path(payload)
             elif akey in ("copy_fx",) or akey.startswith("pick_"):
                 val = str(payload or "")
                 if val:
@@ -3537,9 +3535,7 @@ def main_gui():
         if act == "open_link":
             url = (info.get("url") or "").strip()
             if url:
-                subprocess.Popen(
-                    ["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True
-                )
+                paths.open_url_or_path(url)
                 bus.sig.emit("done", "Opened link in browser.")
         elif act == "mute_1h":
             if commander.notif_coord:
@@ -3559,8 +3555,7 @@ def main_gui():
 
     def _on_inbox_action(kind: str, payload):
         if kind == "open" and payload:
-            subprocess.Popen(["xdg-open", str(payload)], start_new_session=True,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            paths.open_url_or_path(payload)
         elif kind == "hub":
             commander._open_hub(payload or "inbox")
 
@@ -3962,8 +3957,7 @@ def main_gui():
             info = getattr(ov, "_memo_info", None) or {}
             target = info.get("audio" if key == "play" else "folder")
             if target:
-                subprocess.Popen(["xdg-open", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 start_new_session=True)
+                paths.open_url_or_path(target)
             if key == "open":
                 bus.memo_sig.emit(None)
         elif key == "dismiss":

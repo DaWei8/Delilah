@@ -139,7 +139,8 @@ class ContactsPage(Page):
         import contacts_kb
         n, srcs = contacts_kb.import_system_contacts()
         if n == 0:
-            self.toast("No contacts found in GNOME / Evolution system addressbook. Try Import VCF / CSV.")
+            import paths
+            self.toast(f"No system addressbook contacts found on {paths.os_label()}. Use Import VCF / CSV.")
         else:
             self.toast(f"Imported & indexed {n} contact(s) from {', '.join(srcs)}.")
         self.refresh(True)

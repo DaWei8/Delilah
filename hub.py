@@ -42,6 +42,7 @@ from PyQt6.QtWidgets import (
 QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
 
 import config
+import paths
 import store
 import timers as tdb
 import ui_kit as ui
@@ -62,7 +63,6 @@ PAGE_SPECS: dict[str, tuple[str, str]] = {
     "clipboard": ("hub_pages.clipboard", "ClipboardPage"),
     "connections": ("hub_pages.connections", "ConnectionsPage"),
     "reader": ("hub_pages.reader", "ReaderPage"),
-    "browser": ("hub_pages.browser", "BrowserPage"),
     "news": ("hub_pages.news", "NewsPage"),
     "money": ("hub_pages.money", "MoneyPage"),
     "kb": ("hub_pages.knowledge", "KnowledgePage"),
@@ -129,7 +129,7 @@ NAV = [
                ("reader", "Book Reader", True, "book"),
                ("automations", "Automations", True, "bolt"),
                ("clipboard", "Clipboard", True, "clipboard"),
-               ("apps", "Apps", None, "apps"),
+               ("connections", "Apps", True, "apps"),
                ("news", "News", True, "news"),
                ("money", "Finance", True, "wallet")]),   # key stays "money": saved links and voice commands use it
     ("System", [("library", "Knowledge & Data", None, "kb"),
@@ -140,8 +140,6 @@ NAV = [
 # Nav items whose class is None are tab groups: one sidebar entry, one tab per page.
 # Each tab keeps its own key, so show_page("memory") / pages["kb"] work as before.
 TAB_GROUPS = {
-    "apps": [("connections", "Connected apps", "connections"),
-             ("browser", "Browser", "browser")],
     "library": [("kb", "Knowledge base", "kb"), ("memory", "Memory", "memory"),
                 ("personality", "Personality", "personality"), ("contacts", "Contacts", "contacts"),
                 ("data", "Data", "data"), ("logs", "Logs", "logs")],
@@ -161,13 +159,11 @@ def _scroll_wrap(page: QWidget) -> QWidget:
     return sc
 
 
-# Pages that stay alive behind a tab group but get no tab of their own. Delilah opens them when she needs
-# them (WhatsApp drafts, app sign-ins, showing a web page); you never have to go looking for them.
-HIDDEN_TABS = {"browser"}
+HIDDEN_TABS: set[str] = set()
 # Sidebar entries you can switch off in Settings (everything under Tools except Apps). A hidden tool
 # only leaves the sidebar and the search palette: it keeps working, and its page still opens when
 # Delilah or a link asks for it.
-HIDEABLE_NAV = [k for g, items in NAV if g == "Tools" for k, _n, _c, _i in items if k != "apps"]
+HIDEABLE_NAV = [k for g, items in NAV if g == "Tools" for k, _n, _c, _i in items if k not in ("apps", "connections")]
 
 
 def hidden_nav() -> set[str]:
@@ -285,7 +281,7 @@ class TabGroup(QWidget):
         side = 40 if w >= 960 else 24 if w >= 620 else 16
         self._bar_row.setContentsMargins(side, 18 if w >= 620 else 12, side, 0)
 # Old page names still work (voice commands, links): calendar, alarms and reminders share one page
-PAGE_ALIASES = {"finance": "money", "finances": "money", "spending": "money", "budget": "money", "transactions": "money", "meeting": "meetings", "notes": "meetings", "meeting notes": "meetings", "todo": "planner", "tasks": "planner", "alarms": "planner", "to-do": "planner",
+PAGE_ALIASES = {"apps": "connections", "connected apps": "connections", "finance": "money", "finances": "money", "spending": "money", "budget": "money", "transactions": "money", "meeting": "meetings", "notes": "meetings", "meeting notes": "meetings", "todo": "planner", "tasks": "planner", "alarms": "planner", "to-do": "planner",
                 "automation": "automations", "workflows": "automations", "email": "inbox", "mail": "inbox", "gmail": "inbox", "notifications": "inbox", "headlines": "news", "messages": "inbox", "calendar": "planner", "schedule": "planner", "reminders": "planner", "timers": "planner"}
 
 
@@ -410,9 +406,8 @@ class CommandPalette(QDialog):
              lambda: self.hub_win.run_command_text("add my clipboard to my to-do list")),
             ("Re-index Knowledge Base", "Scan connected folders for updates",
              lambda: self.hub_win.pages["kb"]._reindex()),
-            ("Open WhatsApp Web", "Switch to Browser & load web.whatsapp.com",
-             lambda: (self.hub_win.show_page("browser"),
-                      self.hub_win.pages["browser"].open_login("https://web.whatsapp.com"))),
+            ("Open WhatsApp Web", "Open web.whatsapp.com in your default browser",
+             lambda: paths.open_url_or_path("https://web.whatsapp.com")),
             ("Configure Cloud Boost (Gemini / Groq / OpenRouter)", "Optional free cloud reasoning & vision",
              lambda: (self.hub_win.show_page("settings"), self.hub_win.pages["settings"]._configure_cloud())),
             ("Edit Settings (config.toml)", "Open your user configuration overrides",
@@ -1171,7 +1166,7 @@ class Hub(QMainWindow):
         rows = []
         if ring:
             rows.append((C["alarm"], f"{ring['label']} is ringing"))
-        rows.append((C["good"], "Listening for “Delilah”") if running else (C["bad"], "Assistant is off"))
+        rows.append((C["good"], "Listening for “Hey Delilah” or “Hey Sam”") if running else (C["bad"], "Assistant is off"))
         key = tuple(rows)
         if getattr(self, "_status_key", None) == key:
             return
@@ -1246,7 +1241,6 @@ def main():
                 c.close()
                 return
             cmd = req.get("cmd", "")
-            bp = win.pages.get("browser") if cmd.startswith(("browser_", "wa_")) else win.pages.loaded.get("browser")
 
             def _reply(res: dict):
                 try:
@@ -1257,32 +1251,13 @@ def main():
                 finally:
                     c.close()
 
-            if cmd == "browser_open" and bp:
-                win.show_page("browser")
-                win.showNormal()
-                win.raise_()
-                bp.open_url_and_extract(req.get("url", ""), _reply)
+            if cmd == "browser_open":
+                u = req.get("url", "")
+                ok = paths.open_url_or_path(u)
+                _reply({"ok": ok, "url": u, "text": ""})
                 return
-            if cmd == "browser_read" and bp:
-                bp.extract_page(_reply)
-                return
-            if cmd == "browser_click" and bp:
-                bp.click_element(req.get("target", ""), _reply)
-                return
-            if cmd == "browser_scroll" and bp:
-                bp.scroll_page(req.get("direction", "down"), _reply)
-                return
-            if cmd == "browser_eval" and bp:
-                bp.eval_js(req.get("js", ""), _reply)
-                return
-            if cmd == "wa_draft" and bp:
-                win.show_page("browser")
-                win.showNormal()
-                win.raise_()
-                bp.wa_draft(req.get("contact", ""), req.get("message", ""), _reply)
-                return
-            if cmd == "wa_send" and bp:
-                bp.wa_send(_reply)
+            if cmd in ("browser_read", "browser_click", "browser_scroll", "browser_eval", "wa_draft", "wa_send"):
+                _reply({"ok": False, "error": "Embedded Hub browser is disabled; using system browser."})
                 return
             if cmd.startswith("ui_"):
                 try:

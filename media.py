@@ -355,19 +355,19 @@ def play_on_platform(query: str, platform: str = "") -> tuple[bool, str]:
     if "youtube music" in plat or "yt music" in plat:
         vid = _youtube_first_video_id(q)
         target = f"https://music.youtube.com/watch?v={vid}" if vid else f"https://music.youtube.com/search?q={urllib.parse.quote_plus(q)}"
-        subprocess.Popen(["xdg-open", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        __import__("paths").open_url_or_path(target)
         return True, f"Playing {q} on YouTube Music." if vid else f"Opened YouTube Music search for {q}."
 
     if "youtube" in plat or "yt" == plat:
         vid = _youtube_first_video_id(q)
         target = f"https://www.youtube.com/watch?v={vid}&autoplay=1" if vid else f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(q)}"
-        subprocess.Popen(["xdg-open", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        __import__("paths").open_url_or_path(target)
         return True, f"Playing {q} on YouTube." if vid else f"Opened YouTube search for {q}."
 
     if "spotify" in plat:
         was_running = any("spotify" in p.lower() for p in _list_players())
         uri = "spotify:search:" + urllib.parse.quote(q)
-        subprocess.Popen(["xdg-open", uri], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        __import__("paths").open_url_or_path(uri)
         time.sleep(2.2 if was_running else 4.2)
         clicked = False
         try:
@@ -400,5 +400,5 @@ def play_on_platform(query: str, platform: str = "") -> tuple[bool, str]:
     # Generic fallback: search on YouTube
     vid = _youtube_first_video_id(q)
     target = f"https://www.youtube.com/watch?v={vid}&autoplay=1" if vid else f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(q)}"
-    subprocess.Popen(["xdg-open", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    __import__("paths").open_url_or_path(target)
     return True, f"Playing {q}."

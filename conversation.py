@@ -305,10 +305,12 @@ def _system_prompt() -> str:
     except Exception:
         personality = profile = ""
     name = _user_name()
+    import paths
+    os_name = paths.os_label()
     # Static on purpose: time and live stats go in per-turn notes, so this exact prefix is
     # reused from the LLM's prompt cache across turns and across conversations.
     return (
-        f"You are Delilah, {name}'s personal voice assistant, running locally on their computer. "
+        f"You are Delilah, {name}'s personal voice assistant, running locally on their {os_name} computer. "
         f"You are having a relaxed spoken conversation with {name}.\n\n"
         f"Your personality:\n{personality}\n\n"
         f"About {name}:\n{profile}\n\n"

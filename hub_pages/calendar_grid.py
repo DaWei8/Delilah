@@ -132,7 +132,7 @@ class CalendarGrid(QWidget):
         if e.get("readonly"):
             return f"“{e.get('calendar') or 'This calendar'}” is read-only, so its events can't move."
         if e.get("recurring") and e.get("rid") is None:
-            return "This repeating event can't be dragged. Change it in GNOME Calendar or Google Calendar."
+            return "This repeating event can't be dragged. Change it in Google Calendar."
         if e.get("_task") and e["_task"].get("_remote"):
             return "This task comes from another app. Move it there."
         return ""

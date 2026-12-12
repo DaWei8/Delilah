@@ -128,8 +128,8 @@ def search_in_files(query: str, limit: int = 2):
 
 
 def open_path(path: Path):
-    subprocess.Popen(["xdg-open", str(path)], start_new_session=True,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    import paths
+    paths.open_url_or_path(path)
 
 
 def find_latest_file(query: str = "", folder: str = "") -> Path | None:

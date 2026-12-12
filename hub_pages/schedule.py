@@ -294,12 +294,16 @@ class GoogleCalendarCard(QFrame):
             self.sub.setText("Waiting for sign-in…" if self._poll.isActive() else "Not connected")
             self.setToolTip("Sign in once with Google; Delilah can then read your events and plan new ones.")
         elif self._poll.isActive():
-            self.sub.setText("Waiting for you to finish signing in to Google in the window that opened…")
+            self.sub.setText("Waiting for you to finish connecting your Google account…")
+        elif st.get("gmail_only"):
+            who = ", ".join(st["gmail_only"])
+            self.sub.setText(f"Gmail connected ({who}). Click Connect to add your Google Calendar iCal URL or OAuth sync; "
+                             "events you create now are saved locally.")
         elif st.get("error") and not st.get("calendars"):
-            self.sub.setText("GNOME Calendar couldn't be reached, so events are kept on this computer for now.")
+            self.sub.setText("Calendar sync is offline right now, so new events are saved locally on this computer.")
         else:
-            self.sub.setText("Not connected. Sign in once with Google; Delilah can then read your events "
-                             "and plan new ones. No keys or setup files needed.")
+            self.sub.setText("Not connected yet. Connect your Google Calendar so Delilah can read your schedule; "
+                             "any events you add now are kept safely on this computer.")
         if self.compact:
             self._sync_pick()
         if self._was is False and on:
@@ -309,19 +313,12 @@ class GoogleCalendarCard(QFrame):
         self._was = on
 
     def _connect(self):
-        import gcal
-        gcal.connect_google()
-        self._poll_until = time.time() + self.POLL_FOR_SEC
-        self._poll.start()
-        self.sub.setText("Waiting for sign-in…" if (self.compact or self.tile) else
-                         "Settings → Online Accounts is open: click Google, sign in, and keep Calendar switched on.")
-        _reveal_settings(self)
+        from hub_pages.common import open_google_connect_sheet
+        open_google_connect_sheet(self, self.refresh)
 
     def _manage(self):
-        subprocess.Popen(["gnome-control-center", "online-accounts"], start_new_session=True,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self._poll_until = time.time() + self.POLL_FOR_SEC
-        self._poll.start()
+        from hub_pages.common import open_google_connect_sheet
+        open_google_connect_sheet(self, self.refresh)
 
     def _pick_target(self, i):
         import gcal
