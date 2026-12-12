@@ -151,7 +151,8 @@ def set_speech_hold(cb):
 
 
 def _play_cmd(wav_path: str) -> list[str]:
-    return [_PW_PLAY, wav_path] if _PW_PLAY else ["paplay", wav_path]
+    import audio_out
+    return audio_out.play_file_cmd(wav_path)
 
 
 # ---- media gate: pause other audio while Delilah talks (mixing streams makes the speaker crackle)
@@ -897,7 +898,8 @@ def play_ui(name: str, wait: bool = False):
                 dur = wf.getnframes() / float(wf.getframerate())
         except Exception:
             dur = 0.45
-        p = subprocess.Popen(["paplay", f"--volume={int(65536 * config.UI_SOUND_VOLUME)}", str(path)],
+        import audio_out
+        p = subprocess.Popen(audio_out.play_file_cmd(path, volume=config.UI_SOUND_VOLUME),
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if wait:
             p.wait(timeout=3)
@@ -1279,11 +1281,9 @@ def _iter_stream_clauses(token_iter, on_text=None, emotion_box: dict | None = No
 
 
 def _raw_pcm_cmd(sr: int) -> list[str]:
-    """Low-latency raw s16le mono PipeWire/PulseAudio playback pipe."""
-    if shutil.which("paplay"):
-        # 120 ms at the sound server: enough to ride out a busy moment without running dry (which crackles)
-        return ["paplay", "--raw", "--format=s16le", f"--rate={sr}", "--channels=1", "--latency-msec=120"]
-    return ["pw-cat", "-p", "--format", "s16", "--rate", str(sr), "--channels", "1", "-"]
+    """Low-latency raw s16le mono playback pipe (PipeWire/PulseAudio on Linux, PortAudio helper elsewhere)."""
+    import audio_out
+    return audio_out.raw_pcm_cmd(sr, 1)
 
 
 def _speak_pocket_stream(clauses_iter, display_text: str = "", on_done=None, on_start=None, ui_sound: str = "",

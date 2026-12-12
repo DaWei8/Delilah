@@ -828,11 +828,8 @@ class FocusSoundMixer:
         chunk = sr // 2  # 0.5s chunks for instant mode/volume response
         rng = np.random.default_rng()
         state: dict = {}
-        cmd = None
-        if shutil.which("paplay"):
-            cmd = ["paplay", "--raw", f"--rate={sr}", "--format=s16le", "--channels=2", "--latency-msec=120"]
-        elif shutil.which("aplay"):
-            cmd = ["aplay", "-q", "-t", "raw", "-f", "S16_LE", "-c", "2", "-r", str(sr)]
+        import audio_out
+        cmd = audio_out.raw_pcm_cmd(sr, 2)
         if not cmd:
             self.playing = False
             self._emit()

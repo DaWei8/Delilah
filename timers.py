@@ -305,8 +305,9 @@ class TimerManager:
                     return
                 if proc is None or proc.poll() is not None:
                     if ALARM_SOUND.exists():
+                        import audio_out
                         proc = subprocess.Popen(
-                            ["paplay", f"--volume={int(65536 * min(1.0, vol))}", str(ALARM_SOUND)],
+                            audio_out.play_file_cmd(ALARM_SOUND, volume=min(1.0, vol)),
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     vol += 0.08  # gently louder every repetition
                 time.sleep(0.3)
