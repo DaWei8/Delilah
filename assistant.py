@@ -3378,9 +3378,11 @@ def main_gui():
                 def _set_prof():
                     try:
                         import power
-                        power.set_profile(payload)
-                    except Exception:
-                        pass
+                        err = power.set_profile(payload)
+                    except Exception as e:
+                        err = str(e)
+                    if err:
+                        bus.sig.emit("error", err)
                     bus.smart_sig.emit("power", smart_widgets.power_guard_snapshot(), False)
                 threading.Thread(target=_set_prof, daemon=True).start()
         elif wkey == "predict":
