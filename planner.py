@@ -307,8 +307,16 @@ def run_search_plan(query: str, summarize_fn=None, emit=None, cancel_ev=None) ->
         if state["via"] == "api":
             note("not needed")
             return True, ""
-        ok, msg = step_open(note)
-        return step_extract(note) if ok else (ok, msg)
+        import net_env
+        if not net_env.is_online():
+            return False, "You appear to be offline right now. Check your Wi-Fi or proxy connection."
+        import paths
+        import web_summary
+        note("opening search in browser…")
+        url = web_summary.news_url(q) if web_summary.NEWS_RE.search(q) else config.SEARCH_URL.format(urllib.parse.quote_plus(q))
+        paths.open_url_or_path(url)
+        state["answer"] = f"I opened a web search for {q} in your browser."
+        return True, "Opened in browser."
 
     def step_open(note):
         note("opening search…")

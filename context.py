@@ -126,15 +126,46 @@ def battery() -> dict:
 
 
 def weather_location():
-    """Location saved in GNOME Weather / the GNOME top bar (lat, lon in degrees, name)."""
+    """Location from config, GNOME Weather (Linux), or cached HTTPS IP geolocation (macOS / Windows / non-GNOME)."""
     if config.WEATHER_LAT is not None and config.WEATHER_LON is not None:
         return config.WEATHER_LAT, config.WEATHER_LON, config.WEATHER_PLACE or "your location"
-    for schema in ("org.gnome.Weather", "org.gnome.shell.weather"):
-        out = _run(["gsettings", "get", schema, "locations"])
-        m = re.search(r"\('([^']+)',\s*'[^']*',\s*\w+,\s*\[\(([-\d.e]+),\s*([-\d.e]+)\)\]", out)
-        if m:
-            import math
-            return math.degrees(float(m.group(2))), math.degrees(float(m.group(3))), m.group(1)
+    if sys.platform.startswith("linux"):
+        for schema in ("org.gnome.Weather", "org.gnome.shell.weather"):
+            out = _run(["gsettings", "get", schema, "locations"])
+            m = re.search(r"\('([^']+)',\s*'[^']*',\s*\w+,\s*\[\(([-\d.e]+),\s*([-\d.e]+)\)\]", out)
+            if m:
+                import math
+                return math.degrees(float(m.group(2))), math.degrees(float(m.group(3))), m.group(1)
+    # Cross-platform cached IP geolocation fallback (macOS, Windows, and non-GNOME Linux)
+    import paths
+    cache_p = paths.cache("weather_loc.json")
+    try:
+        if cache_p.is_file() and (time.time() - cache_p.stat().st_mtime) < 12 * 3600:
+            obj = json.loads(cache_p.read_text(encoding="utf-8"))
+            if obj.get("lat") is not None and obj.get("lon") is not None:
+                return float(obj["lat"]), float(obj["lon"]), str(obj.get("city") or "your location")
+    except Exception:
+        pass
+    import net_env
+    net_env.configure_network_env()
+    for url, lat_k, lon_k, city_k in (
+        ("https://ipwho.is/", "latitude", "longitude", "city"),
+        ("https://get.geojs.io/v1/ip/geo.json", "latitude", "longitude", "city"),
+    ):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Delilah/1.0"})
+            with urllib.request.urlopen(req, timeout=3.0) as r:
+                d = json.loads(r.read().decode("utf-8", errors="ignore"))
+            if d.get(lat_k) is not None and d.get(lon_k) is not None:
+                lat, lon = float(d[lat_k]), float(d[lon_k])
+                city = str(d.get(city_k) or "your location").strip()
+                try:
+                    cache_p.write_text(json.dumps({"lat": lat, "lon": lon, "city": city}), encoding="utf-8")
+                except OSError:
+                    pass
+                return lat, lon, city
+        except Exception:
+            continue
     return None
 
 

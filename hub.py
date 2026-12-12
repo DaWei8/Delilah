@@ -1190,6 +1190,9 @@ class Hub(QMainWindow):
 
 
 def main():
+    import net_env
+    import threading
+    threading.Thread(target=net_env.configure_network_env, daemon=True).start()
     page = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--page=")), "")
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
     app = QApplication(sys.argv)

@@ -109,7 +109,7 @@ _TOOL_SYNONYMS: dict[str, set[str]] = {
     "open_app": {"open", "launch", "start", "run", "app"},
     "find_file": {"file", "folder", "pdf", "doc", "document", "downloads", "desktop", "locate"},
     "read_file": {"read", "file", "document", "pdf", "summary", "contents"},
-    "web_search": {"search", "google", "who", "what", "when", "where", "why", "how", "price", "news"},
+    "web_search": {"search", "google", "web", "lookup", "who", "what", "when", "where", "why", "how", "price", "news", "latest", "current", "online", "internet"},
     "media": {"play", "pause", "skip", "next", "previous", "song", "music", "track"},
     "play_music": {"spotify", "youtube", "song", "music", "video", "play", "listen", "watch"},
     "system": {"lock", "sleep", "suspend", "volume", "mute", "louder", "quieter"},
@@ -161,6 +161,7 @@ _TOOL_SYNONYMS: dict[str, set[str]] = {
 import paths
 
 CORE_SYSTEM_PROMPT = "You are Delilah, a concise " + paths.os_label() + """ voice assistant (Lagos, Nigeria).
+You HAVE live internet access via web_search(query), get_weather(day), and news_briefing(edition). NEVER claim you cannot access the internet or lack real-time info — always call web_search for live facts, current events, prices, or online lookups.
 Output ONLY ONE compact single-line JSON object:
 {"action":"call","tool":"<tool_name>","args":{...},"text":""}
 {"action":"ask","tool":"","args":{},"text":"<short question>"}

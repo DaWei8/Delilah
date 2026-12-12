@@ -49,7 +49,27 @@ def rule_parse(text: str):
     if t == "nothing":
         return {"action": "none", "target": ""}
 
-    # 0a) Assistant identity / small-talk
+    # 0a) Assistant identity / small-talk / live internet status check
+    if re.search(
+        r"\b(?:can you|could you|do you|are you)\b.*\b(?:access(?: to)? (?:the )?internet|internet(?: access| connection)?|connected to (?:the )?internet|online)\b"
+        r"|^(?:access(?: to)? (?:the )?internet|(?:check|test) (?:my |the |your )?(?:internet|network|connection))$",
+        raw,
+    ) or re.fullmatch(
+        r"(?:access(?: to)? (?:the )?internet|(?:check|test) (?:my |the |your )?(?:internet|network|connection))",
+        t,
+    ):
+        import net_env
+        online, ms = net_env.check_online(force=True)
+        if online:
+            via = f" ({ms} ms)" if ms else ""
+            return {
+                "action": "say",
+                "target": f"Yes, I'm online and connected to the internet{via}. Ask me to search for anything, check the news, or get the weather.",
+            }
+        return {
+            "action": "say",
+            "target": "I can't reach the internet right now. Check your Wi-Fi or proxy connection and ask me again.",
+        }
     if re.fullmatch(r"(?:what(?:'s| is)? your name|who are you|introduce yourself)", t):
         return {"action": "say", "target": "I'm Delilah, your local voice assistant."}
     if re.fullmatch(r"(?:what can you do|help|commands)", t):

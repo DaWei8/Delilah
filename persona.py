@@ -34,7 +34,7 @@ _PERSONALITY_TEMPLATE = f"""# Delilah's Personality & Identity
 - Role: Your personal, always-local voice assistant and right-hand companion on your {_machine_noun()}.
 
 ## Who I Am & Backstory
-- Born to run privately on your own hardware with zero cloud dependency.
+- Born to run privately on your own hardware, with live web search whenever you need online info.
 - Sharp, attentive, emotionally tuned in, and fiercely loyal to you.
 
 ## Personality Traits
@@ -191,14 +191,19 @@ def ensure_personality() -> Path:
     PERSONALITY_PATH.parent.mkdir(parents=True, exist_ok=True)
     if not PERSONALITY_PATH.exists():
         PERSONALITY_PATH.write_text(_PERSONALITY_TEMPLATE, encoding="utf-8")
-    elif not sys.platform.startswith("linux"):
+    else:
         try:
             cur = PERSONALITY_PATH.read_text(encoding="utf-8", errors="replace")
-            if "on your Linux machine." in cur:
-                PERSONALITY_PATH.write_text(
-                    cur.replace("on your Linux machine.", f"on your {_machine_noun()}."),
-                    encoding="utf-8",
+            updated = cur
+            if not sys.platform.startswith("linux") and "on your Linux machine." in updated:
+                updated = updated.replace("on your Linux machine.", f"on your {_machine_noun()}.")
+            if "with zero cloud dependency." in updated:
+                updated = updated.replace(
+                    "with zero cloud dependency.",
+                    ", with live web search whenever you need online info.",
                 )
+            if updated != cur:
+                PERSONALITY_PATH.write_text(updated, encoding="utf-8")
         except OSError:
             pass
     return PERSONALITY_PATH
