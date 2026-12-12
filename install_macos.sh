@@ -170,14 +170,11 @@ echo "import _delilah_macos_fix" > "$SITE_PKGS/_delilah_macos_fix.pth"
 
 if ! "$VENV_PY" -m pip --version >/dev/null 2>&1; then
     echo "==> Bootstrapping pip..."
-    if ! "$VENV_PY" -m ensurepip --upgrade --default-pip >/dev/null 2>&1; then
-        echo "    ensurepip hit Homebrew pip-26.2 bug; bootstrapping pip directly into venv..."
-        "$VENV_PY" - "$SITE_PKGS" <<'PYBOOTSTRAP'
-import ensurepip, glob, os, sys, urllib.request, zipfile, tempfile
+    "$VENV_PY" - "$SITE_PKGS" <<'PYBOOTSTRAP'
+import ensurepip, glob, os, shutil, sys, tempfile, urllib.request, zipfile
 sp = sys.argv[1]
-bundled_dir = os.path.join(os.path.dirname(ensurepip.__file__), "_bundled")
-whls = sorted(glob.glob(os.path.join(bundled_dir, "*.whl")))
-# Prefer unpacking a clean pip 24.3.1 wheel if pip 26.x bundled wheel is broken, else unpack bundled wheels
+for stale in glob.glob(os.path.join(sp, "pip*")) + glob.glob(os.path.join(sp, "setuptools*")):
+    shutil.rmtree(stale, ignore_errors=True)
 try:
     with tempfile.NamedTemporaryFile(suffix=".whl") as tf:
         urllib.request.urlretrieve(
@@ -187,11 +184,11 @@ try:
         with zipfile.ZipFile(tf.name) as zf:
             zf.extractall(sp)
 except Exception:
-    for w in whls:
+    bundled_dir = os.path.join(os.path.dirname(ensurepip.__file__), "_bundled")
+    for w in sorted(glob.glob(os.path.join(bundled_dir, "*.whl"))):
         with zipfile.ZipFile(w) as zf:
             zf.extractall(sp)
 PYBOOTSTRAP
-    fi
 fi
 
 echo "==> Upgrading pip, setuptools, and wheel..."
