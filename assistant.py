@@ -2833,6 +2833,10 @@ def main_gui():
     
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
+    if sys.platform == "darwin":
+        # Pill-only process: no Dock icon, and its windows may float over other apps' full-screen Spaces
+        import mac_platform
+        mac_platform.make_accessory_app()
     ov = Overlay()
     floating_av = FloatingAvatar()
     bus = Bus()

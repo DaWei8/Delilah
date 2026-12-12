@@ -19,6 +19,7 @@ import random
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 
@@ -752,6 +753,8 @@ class FloatingAvatar(QWidget):
                          | Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        if sys.platform == "darwin":
+            self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
         self.setFixedSize(self.W, self.H)
         self.state = "idle"
         self.phase = 0.0
@@ -805,6 +808,10 @@ class FloatingAvatar(QWidget):
             self._save_pos()
 
     def _pin_all_desktops(self):
+        if sys.platform == "darwin":
+            import mac_platform
+            mac_platform.pin_window_all_spaces(int(self.winId()))
+            return
         xprop = shutil.which("xprop")
         if not xprop:
             return
