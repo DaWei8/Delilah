@@ -103,6 +103,7 @@ KOKORO_VOICES = MODELS / "kokoro" / "voices-v1.0.bin"
 KOKORO_VOICE_NAME = "af_nicole:0.6,af_bella:0.4"  # single voice or "name:weight,..." blend
 PIPER_VOICE = MODELS / "piper" / "en_US-lessac-high.onnx"  # used if Kokoro is missing
 VOICE_SPEED = 0.95              # 1.0 = normal; sensible range 0.8-1.4
+EMOTIONAL_VOICE = True          # adaptive voice emotions (neutral/jovial/curious/stern/calm/urgent) via voice bank + prosody EQ
 PAUSE_MEDIA_WHILE_SPEAKING = True   # pause music/videos while Delilah talks (no crackle), resume after
 MEDIA_RESUME_DELAY_SEC = 2.0        # wait this long after she finishes before resuming what she paused
 SELF_ECHO_WINDOW_SEC = 15.0         # ignore "commands" that repeat what she said this recently (her own voice echoing back)

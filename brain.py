@@ -443,7 +443,9 @@ class Brain:
         if mode == "chat":
             instr = (
                 f"You are Delilah speaking directly to {_who()} in first person. "
-                "Be warm, natural, expressive, and conversational in plain spoken English (no markdown or bullets)."
+                "Be warm, natural, expressive, and conversational in plain spoken English (no markdown or bullets). "
+                "Optionally start with one mood tag — [jovial], [curious], [stern], [calm], or [urgent] — "
+                "when the moment calls for it (omit for neutral replies)."
             )
             return instr, "Thinking…", 0.55, 180
         return "Summarize this in 1 to 2 short spoken sentences.", "Summarizing…", 0.1, 110

@@ -243,6 +243,17 @@ def _serve_main(out_fd: int):
                 states[def_voice] = model.get_state_for_audio_prompt(def_voice, truncate=True)
             except Exception:
                 pass
+        try:
+            import emotion_voice
+            vname = os.environ.get("DELILAH_VOICE_NAME", "delilah").strip()
+            for _emo, clip_path in emotion_voice.list_installed_emotion_clips(vname).items():
+                if clip_path not in states:
+                    try:
+                        states[clip_path] = model.get_state_for_audio_prompt(clip_path, truncate=True)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
         _trim_worker_heap()
         sr = int(model.sample_rate)
         out.write(struct.pack("<i", sr))

@@ -102,17 +102,36 @@ def is_status_question(text: str) -> bool:
 
 
 def strip_notes(tokens):
-    """Drop any [ ... ] text from a streamed reply before it's spoken or shown: the small model
-    sometimes copies the hidden context notes into its answer."""
+    """Drop any [ ... ] context notes from a streamed reply before it's spoken or shown: the small model
+    sometimes copies hidden context notes into its answer. Preserves recognized leading [emotion] tags
+    so the voice engine can pick up mood before stripping them from display."""
+    try:
+        import emotion_voice
+        _emo_keys = emotion_voice.EMOTION_ALIASES
+    except Exception:
+        _emo_keys = {}
     depth = 0
+    buf: list[str] = []
+    seen_text = False
     for tok in tokens:
-        out = []
+        out: list[str] = []
         for ch in tok:
             if ch == "[":
+                if depth == 0:
+                    buf = []
                 depth += 1
             elif ch == "]" and depth:
                 depth -= 1
-            elif not depth:
+                if depth == 0:
+                    inner = "".join(buf).strip().lower()
+                    if not seen_text and inner in _emo_keys:
+                        out.append(f"[{inner}]")
+                    buf = []
+            elif depth:
+                buf.append(ch)
+            else:
+                if not ch.isspace():
+                    seen_text = True
                 out.append(ch)
         piece = "".join(out)
         if piece:
@@ -299,6 +318,8 @@ def _system_prompt() -> str:
         "repeat, quote or mention that context, and never write square brackets.\n\n"
         "How to talk:\n"
         "- Reply in 1 to 3 short spoken sentences of plain English. No lists, markdown or emoji.\n"
+        "- When a reply has a clear emotional tone, you may start it with one tag: [jovial], [curious], "
+        "[stern], [calm], or [urgent] (omit for neutral replies).\n"
         "- Talk like a thoughtful friend: react to what was said, give a real opinion when asked, "
         "and often end with a short question to keep the conversation going.\n"
         "- Remember what was said earlier in this conversation and build on it.\n"
