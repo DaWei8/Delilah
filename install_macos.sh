@@ -100,20 +100,24 @@ if ! command -v brew >/dev/null 2>&1; then
     [[ -x /usr/local/bin/brew ]] && eval "$(/usr/local/bin/brew shellenv)"
 fi
 
-echo "==> Checking system dependencies (python@3.11, portaudio, ffmpeg, cmake)..."
-# Note: On macOS Tahoe (26+), `brew install python@3.11` pours the bottle cleanly but its sandboxed
-# `ensurepip` postinstall step can return exit code 1 due to `platform.mac_ver()` returning '' inside
-# pip's vendored truststore. Tolerate non-zero postinstall when the bottle itself installed cleanly.
-brew list python@3.11 >/dev/null 2>&1 || brew install python@3.11 || true
-for pkg in portaudio ffmpeg cmake; do
+echo "==> Checking system dependencies (uv, portaudio, ffmpeg, cmake)..."
+# Homebrew's python@3.11 links pyexpat against macOS's /usr/lib/libexpat.1.dylib, which on some macOS
+# releases lacks _XML_SetAllocTrackerActivationThreshold -> pyexpat fails to import -> pip and plistlib
+# break. `uv` installs a self-contained Python build (expat, OpenSSL, sqlite bundled), so it never
+# depends on the system libexpat, and it installs packages without needing pip at all.
+for pkg in uv portaudio ffmpeg cmake; do
     brew list "$pkg" >/dev/null 2>&1 || brew install "$pkg"
 done
+export UV_PYTHON_PREFERENCE=only-managed
 
-PY_BIN="$(brew --prefix python@3.11 2>/dev/null)/bin/python3.11"
-[[ -x "$PY_BIN" ]] || PY_BIN="/opt/homebrew/opt/python@3.11/bin/python3.11"
-[[ -x "$PY_BIN" ]] || PY_BIN="/usr/local/opt/python@3.11/bin/python3.11"
-[[ -x "$PY_BIN" ]] || PY_BIN="$(command -v python3)"
+echo "==> Installing self-contained Python 3.11 (via uv)..."
+uv python install 3.11
+PY_BIN="$(uv python find 3.11)"
 echo "    Python: $PY_BIN ($("$PY_BIN" --version 2>&1))"
+if ! "$PY_BIN" -c "import pyexpat, ssl, sqlite3" >/dev/null 2>&1; then
+    echo "ERROR: Python at $PY_BIN is missing core modules (pyexpat/ssl/sqlite3)." >&2
+    exit 1
+fi
 
 # 2. Acquire Delilah source (Bash 3.2-safe under `curl ... | bash` where BASH_SOURCE is unset)
 SCRIPT_SRC="${BASH_SOURCE[0]-}"
@@ -140,14 +144,19 @@ else
     echo "    Installed to: $INSTALL_DIR"
 fi
 
-# 3. Create .venv (--without-pip first so we inject the macOS Tahoe `platform.mac_ver()` .pth fix
-#    before `ensurepip` & `pip` load `pip._vendor.truststore` and `packaging.tags`)
+# 3. Create .venv from uv's self-contained Python. Rebuild any .venv left over from an earlier attempt
+#    with Homebrew's Python (its pyexpat can't load, which is what broke pip).
 VENV_DIR="$INSTALL_DIR/.venv"
 VENV_PY="$VENV_DIR/bin/python"
+if [[ -x "$VENV_PY" ]] && ! "$VENV_PY" -c "import pyexpat" >/dev/null 2>&1; then
+    echo "==> Removing broken virtual environment from a previous attempt..."
+    rm -rf "$VENV_DIR"
+fi
 if [[ ! -x "$VENV_PY" ]]; then
     echo "==> Creating virtual environment..."
-    "$PY_BIN" -m venv --without-pip "$VENV_DIR"
+    uv venv --python "$PY_BIN" --seed "$VENV_DIR"
 fi
+pipi() { uv pip install --python "$VENV_PY" "$@"; }
 
 SITE_PKGS="$("$VENV_PY" -c 'import site; print([p for p in site.getsitepackages() if "site-packages" in p][0])')"
 mkdir -p "$SITE_PKGS"
@@ -168,34 +177,11 @@ if not platform.mac_ver()[0]:
 PYFIX
 echo "import _delilah_macos_fix" > "$SITE_PKGS/_delilah_macos_fix.pth"
 
-if ! "$VENV_PY" -m pip --version >/dev/null 2>&1; then
-    echo "==> Bootstrapping pip..."
-    "$VENV_PY" - "$SITE_PKGS" <<'PYBOOTSTRAP'
-import ensurepip, glob, os, shutil, sys, tempfile, urllib.request, zipfile
-sp = sys.argv[1]
-for stale in glob.glob(os.path.join(sp, "pip*")) + glob.glob(os.path.join(sp, "setuptools*")):
-    shutil.rmtree(stale, ignore_errors=True)
-try:
-    with tempfile.NamedTemporaryFile(suffix=".whl") as tf:
-        urllib.request.urlretrieve(
-            "https://files.pythonhosted.org/packages/py3/p/pip/pip-24.3.1-py3-none-any.whl",
-            tf.name,
-        )
-        with zipfile.ZipFile(tf.name) as zf:
-            zf.extractall(sp)
-except Exception:
-    bundled_dir = os.path.join(os.path.dirname(ensurepip.__file__), "_bundled")
-    for w in sorted(glob.glob(os.path.join(bundled_dir, "*.whl"))):
-        with zipfile.ZipFile(w) as zf:
-            zf.extractall(sp)
-PYBOOTSTRAP
-fi
-
-echo "==> Upgrading pip, setuptools, and wheel..."
-"$VENV_PY" -m pip install --upgrade "pip>=24.3,<26" setuptools wheel --quiet || true
+echo "==> Installing build tools (setuptools, wheel)..."
+pipi --upgrade pip setuptools wheel
 
 echo "==> Installing Delilah core macOS packages..."
-"$VENV_PY" -m pip install --prefer-binary \
+pipi \
     PyQt6 PyQt6-WebEngine QtAwesome QtPy \
     pillow qrcode PyYAML psutil cryptography \
     requests beautifulsoup4 lxml trafilatura ddgs \
@@ -206,19 +192,18 @@ echo "==> Installing Delilah core macOS packages..."
 
 echo "==> Installing local LLM runtime (llama-cpp-python)..."
 if [[ "$(uname -m)" == "arm64" ]]; then
-    CMAKE_ARGS="-DGGML_METAL=on" "$VENV_PY" -m pip install --prefer-binary \
+    CMAKE_ARGS="-DGGML_METAL=on" pipi \
         --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/metal \
         llama-cpp-python || \
-    CMAKE_ARGS="-DGGML_METAL=on" "$VENV_PY" -m pip install llama-cpp-python
+    CMAKE_ARGS="-DGGML_METAL=on" pipi llama-cpp-python
 else
-    "$VENV_PY" -m pip install --prefer-binary \
-        --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu \
+    pipi --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu \
         llama-cpp-python || \
-    "$VENV_PY" -m pip install llama-cpp-python
+    pipi llama-cpp-python
 fi
 
 echo "==> Installing optional OCR & media helpers..."
-"$VENV_PY" -m pip install --prefer-binary opencv-python rapidocr-onnxruntime yt-dlp dateparser --quiet || true
+pipi opencv-python rapidocr-onnxruntime yt-dlp dateparser || true
 
 # 4. Seed local config with GitHub repo (0700 privacy in ~/Library/Application Support/Delilah)
 CFG_DIR="$HOME/Library/Application Support/Delilah"
