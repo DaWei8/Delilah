@@ -244,3 +244,77 @@ def power_action(kind: str) -> tuple[bool, str]:
     except Exception as e:
         return False, f"Power action failed: {e}"
     return False, f"Unknown power action: {kind}"
+
+
+# ---------------------------------------------------------------------------
+# Floating windows on every Space (pill + avatar), via the Objective-C runtime (no pyobjc needed)
+# ---------------------------------------------------------------------------
+_NS_CAN_JOIN_ALL_SPACES = 1 << 0
+_NS_STATIONARY = 1 << 4
+_NS_IGNORES_CYCLE = 1 << 6
+_NS_FULL_SCREEN_AUXILIARY = 1 << 8
+_NS_STATUS_WINDOW_LEVEL = 25          # above normal and floating windows, below menus and alerts
+_NS_ACTIVATION_ACCESSORY = 1          # no Dock icon or menu bar, like a menu-bar utility
+_objc = None
+
+
+def _objc_lib():
+    global _objc
+    if _objc is None:
+        import ctypes
+        import ctypes.util
+        lib = ctypes.cdll.LoadLibrary(ctypes.util.find_library("objc") or "/usr/lib/libobjc.A.dylib")
+        lib.objc_getClass.restype = ctypes.c_void_p
+        lib.objc_getClass.argtypes = [ctypes.c_char_p]
+        lib.sel_registerName.restype = ctypes.c_void_p
+        lib.sel_registerName.argtypes = [ctypes.c_char_p]
+        ctypes.cdll.LoadLibrary("/System/Library/Frameworks/AppKit.framework/AppKit")
+        _objc = lib
+    return _objc
+
+
+def _send(obj, selector: str, *args, restype=None, argtypes=()):
+    """objc_msgSend with an exact prototype (required on Apple Silicon, where it is not variadic)."""
+    import ctypes
+    lib = _objc_lib()
+    proto = ctypes.CFUNCTYPE(restype or ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, *argtypes)
+    fn = proto(ctypes.cast(lib.objc_msgSend, ctypes.c_void_p).value)
+    return fn(obj, lib.sel_registerName(selector.encode()), *args)
+
+
+def make_accessory_app() -> bool:
+    """Run this process as an accessory app: no Dock icon, and its windows may float over full-screen apps."""
+    if not IS_MAC:
+        return False
+    try:
+        import ctypes
+        app = _send(_objc_lib().objc_getClass(b"NSApplication"), "sharedApplication")
+        if not app:
+            return False
+        return bool(_send(app, "setActivationPolicy:", ctypes.c_long(_NS_ACTIVATION_ACCESSORY),
+                          restype=ctypes.c_bool, argtypes=(ctypes.c_long,)))
+    except Exception:
+        return False
+
+
+def pin_window_all_spaces(win_id: int) -> bool:
+    """Keep a Qt window (its winId() is an NSView*) on every Space and over full-screen apps,
+    floating above normal windows and never hiding when another app becomes active."""
+    if not IS_MAC or not win_id:
+        return False
+    try:
+        import ctypes
+        window = _send(ctypes.c_void_p(int(win_id)), "window")
+        if not window:
+            return False
+        behavior = _NS_CAN_JOIN_ALL_SPACES | _NS_STATIONARY | _NS_IGNORES_CYCLE | _NS_FULL_SCREEN_AUXILIARY
+        _send(window, "setCollectionBehavior:", ctypes.c_ulong(behavior), restype=ctypes.c_void_p,
+              argtypes=(ctypes.c_ulong,))
+        _send(window, "setLevel:", ctypes.c_long(_NS_STATUS_WINDOW_LEVEL), restype=ctypes.c_void_p,
+              argtypes=(ctypes.c_long,))
+        _send(window, "setHidesOnDeactivate:", ctypes.c_bool(False), restype=ctypes.c_void_p,
+              argtypes=(ctypes.c_bool,))
+        _send(window, "setCanHide:", ctypes.c_bool(False), restype=ctypes.c_void_p, argtypes=(ctypes.c_bool,))
+        return True
+    except Exception:
+        return False

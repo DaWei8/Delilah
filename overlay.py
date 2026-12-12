@@ -10,6 +10,7 @@ import random
 import re
 import shutil
 import subprocess
+import sys
 import time
 
 from PyQt6.QtCore import QEvent, Qt, QTimer, QPoint, QPointF, QRect, QRectF, pyqtSignal
@@ -451,6 +452,8 @@ class Overlay(QWidget):
                          | Qt.WindowType.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        if sys.platform == "darwin":   # Qt tool windows hide when the app loses focus on macOS: keep the pill up
+            self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
         self.setMouseTracking(True)
         self.setAcceptDrops(True)
 
@@ -1539,7 +1542,11 @@ class Overlay(QWidget):
         self._update_input_mask(rect, min(ds.R_SHELL, rect.height() / 2.0))
 
     def _pin_all_desktops(self):
-        """Pin pill as X11 DOCK + STICKY across all workspaces so Win+D never hides it."""
+        """Pin pill on every workspace so Win+D / Space switches never hide it (X11 DOCK+STICKY, or macOS Spaces)."""
+        if sys.platform == "darwin":
+            import mac_platform
+            mac_platform.pin_window_all_spaces(int(self.winId()))
+            return
         xprop = shutil.which("xprop")
         if not xprop:
             return
