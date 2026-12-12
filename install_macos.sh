@@ -77,6 +77,7 @@ detect_macos_proxy() {
 }
 detect_macos_proxy
 export HOMEBREW_NO_AUTO_UPDATE=1
+export PIP_USE_DEPRECATED=legacy-certs
 
 # 1. Ensure Xcode Command Line Tools + Homebrew + Python 3.11 + PortAudio + FFmpeg + CMake
 if [[ -x /opt/homebrew/bin/brew ]]; then
@@ -169,11 +170,32 @@ echo "import _delilah_macos_fix" > "$SITE_PKGS/_delilah_macos_fix.pth"
 
 if ! "$VENV_PY" -m pip --version >/dev/null 2>&1; then
     echo "==> Bootstrapping pip..."
-    "$VENV_PY" -m ensurepip --upgrade --default-pip
+    if ! "$VENV_PY" -m ensurepip --upgrade --default-pip >/dev/null 2>&1; then
+        echo "    ensurepip hit Homebrew pip-26.2 bug; bootstrapping pip directly into venv..."
+        "$VENV_PY" - "$SITE_PKGS" <<'PYBOOTSTRAP'
+import ensurepip, glob, os, sys, urllib.request, zipfile, tempfile
+sp = sys.argv[1]
+bundled_dir = os.path.join(os.path.dirname(ensurepip.__file__), "_bundled")
+whls = sorted(glob.glob(os.path.join(bundled_dir, "*.whl")))
+# Prefer unpacking a clean pip 24.3.1 wheel if pip 26.x bundled wheel is broken, else unpack bundled wheels
+try:
+    with tempfile.NamedTemporaryFile(suffix=".whl") as tf:
+        urllib.request.urlretrieve(
+            "https://files.pythonhosted.org/packages/py3/p/pip/pip-24.3.1-py3-none-any.whl",
+            tf.name,
+        )
+        with zipfile.ZipFile(tf.name) as zf:
+            zf.extractall(sp)
+except Exception:
+    for w in whls:
+        with zipfile.ZipFile(w) as zf:
+            zf.extractall(sp)
+PYBOOTSTRAP
+    fi
 fi
 
 echo "==> Upgrading pip, setuptools, and wheel..."
-"$VENV_PY" -m pip install --upgrade pip setuptools wheel --quiet
+"$VENV_PY" -m pip install --upgrade "pip>=24.3,<26" setuptools wheel --quiet || true
 
 echo "==> Installing Delilah core macOS packages..."
 "$VENV_PY" -m pip install --prefer-binary \
