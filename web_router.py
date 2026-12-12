@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import time
 import urllib.parse
 import urllib.request
@@ -146,10 +147,15 @@ def search_searxng(query: str, max_results: int = 5, timeout: float = 2.0) -> li
 
 
 def search_ddgs(query: str, max_results: int = 5) -> list[dict]:
-    """In-process DuckDuckGo search via `ddgs` when SearXNG is unavailable."""
+    """In-process DuckDuckGo search via `ddgs` (proxy-aware) when SearXNG is unavailable."""
+    import net_env
     from ddgs import DDGS
 
-    raw = DDGS(timeout=5).text(query, max_results=max_results)
+    proxy = net_env.configure_network_env() or None
+    kwargs = {"timeout": 6}
+    if proxy:
+        kwargs["proxy"] = proxy
+    raw = DDGS(**kwargs).text(query, max_results=max_results)
     hits: list[dict] = []
     for r in raw or []:
         hits.append({
@@ -159,6 +165,64 @@ def search_ddgs(query: str, max_results: int = 5) -> list[dict]:
             "engine": "ddgs",
         })
     return [h for h in hits if h["snippet"] or h["title"]]
+
+
+def search_ddg_html_lite(query: str, max_results: int = 5, timeout: float = 5.0) -> list[dict]:
+    """Pure-HTTPS DuckDuckGo HTML fallback using stdlib urllib (works directly over HTTP_PROXY)."""
+    import html as _html
+    import net_env
+    net_env.configure_network_env()
+    u = f"https://html.duckduckgo.com/html/?q={urllib.parse.quote_plus(query)}"
+    req = urllib.request.Request(
+        u,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        page = resp.read(350_000).decode("utf-8", errors="ignore")
+    titles = re.findall(r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', page, re.S)
+    snips = re.findall(r'class="result__snippet"[^>]*>(.*?)</(?:a|div)>', page, re.S)
+    hits: list[dict] = []
+    for idx, (href, raw_t) in enumerate(titles[:max_results]):
+        clean_t = _html.unescape(re.sub(r"<[^>]+>", "", raw_t)).strip()
+        raw_s = snips[idx] if idx < len(snips) else ""
+        clean_s = _html.unescape(re.sub(r"<[^>]+>", "", raw_s)).strip()
+        url = href
+        m_uddg = re.search(r"[?&]uddg=([^&]+)", href)
+        if m_uddg:
+            url = urllib.parse.unquote(m_uddg.group(1))
+        if clean_t or clean_s:
+            hits.append({"title": clean_t, "url": url, "snippet": clean_s, "engine": "ddg-html"})
+    return hits
+
+
+def search_wikipedia_api(query: str, max_results: int = 3, timeout: float = 4.5) -> list[dict]:
+    """Zero-key Wikipedia search fallback over HTTPS."""
+    import html as _html
+    import net_env
+    net_env.configure_network_env()
+    u = (
+        "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch="
+        + urllib.parse.quote_plus(query)
+        + f"&format=json&srlimit={int(max_results)}"
+    )
+    req = urllib.request.Request(u, headers={"User-Agent": "Delilah/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+    hits: list[dict] = []
+    for r in (data.get("query") or {}).get("search") or []:
+        title = (r.get("title") or "").strip()
+        snip = _html.unescape(re.sub(r"<[^>]+>", "", r.get("snippet") or "")).strip()
+        if title and snip:
+            hits.append({
+                "title": title,
+                "url": f"https://en.wikipedia.org/wiki/{urllib.parse.quote(title.replace(' ', '_'))}",
+                "snippet": snip,
+                "engine": "wikipedia",
+            })
+    return hits
 
 
 def fetch_article_text(url: str, max_chars: int = 3200, timeout: float = 4.0) -> str:
@@ -191,7 +255,14 @@ def api_lookup(query: str) -> dict:
         if ans:
             return {"answer": ans, "source": "live feed"}
     hits: list[dict] = []
-    for fn, kw in ((search_searxng, {"timeout": 4.0}), (search_ddgs, {})):   # SearXNG's first query can be slow
+    search_chain = [
+        (search_ddgs, {}),
+        (search_ddg_html_lite, {}),
+        (search_wikipedia_api, {}),
+    ]
+    if sys.platform.startswith("linux"):
+        search_chain.insert(0, (search_searxng, {"timeout": 2.5}))
+    for fn, kw in search_chain:
         try:
             hits = fn(q, max_results=5, **kw)
         except Exception:
@@ -238,17 +309,18 @@ def smart_search(query: str, summarize_fn=None) -> str:
         if ans:
             return ans
 
-    # Tier 1: SearXNG JSON -> ddgs -> Instant Answer
+    # Tier 1: SearXNG (Linux) -> ddgs -> DDG HTML Lite -> Wikipedia
     hits: list[dict] = []
-    try:
-        hits = search_searxng(q, max_results=5)
-    except Exception:
-        hits = []
-    if not hits:
+    chain = [search_ddgs, search_ddg_html_lite, search_wikipedia_api]
+    if sys.platform.startswith("linux"):
+        chain.insert(0, search_searxng)
+    for fn in chain:
         try:
-            hits = search_ddgs(q, max_results=5)
+            hits = fn(q, max_results=5)
         except Exception:
             hits = []
+        if hits:
+            break
 
     if hits:
         # Check if snippets are rich enough; if thin (<160 chars) & we have a top URL, deep-fetch!

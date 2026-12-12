@@ -862,13 +862,8 @@ class FocusSoundMixer:
 # 9. Network, Mic & AI Engine Health (net)
 # ---------------------------------------------------------------------------
 def net_health_snapshot(mic_paused: bool = False, mic_listening: bool = False) -> dict:
-    ping_ms: int | None = None
-    t0 = time.monotonic()
-    try:
-        with socket.create_connection(("1.1.1.1", 443), timeout=1.2):
-            ping_ms = max(1, int(round((time.monotonic() - t0) * 1000)))
-    except Exception:
-        ping_ms = None
+    import net_env
+    _online, ping_ms = net_env.check_online(timeout=1.8)
 
     local_llm = False
     local_name = "Off"

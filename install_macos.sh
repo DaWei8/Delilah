@@ -161,6 +161,7 @@ pipi() { uv pip install --python "$VENV_PY" "$@"; }
 SITE_PKGS="$("$VENV_PY" -c 'import site; print([p for p in site.getsitepackages() if "site-packages" in p][0])')"
 mkdir -p "$SITE_PKGS"
 cat > "$SITE_PKGS/_delilah_macos_fix.py" <<'PYFIX'
+import os
 import platform
 import subprocess
 
@@ -174,6 +175,10 @@ if not platform.mac_ver()[0]:
     _v = _v if (_v and _v[0].isdigit()) else "15.0"
     _m = platform.machine() or "arm64"
     platform.mac_ver = lambda release=_v, versioninfo=("", "", ""), machine=_m: (release, versioninfo, machine)
+
+if not os.environ.get("SSL_CERT_FILE") and os.path.isfile("/etc/ssl/cert.pem"):
+    os.environ["SSL_CERT_FILE"] = "/etc/ssl/cert.pem"
+    os.environ.setdefault("REQUESTS_CA_BUNDLE", "/etc/ssl/cert.pem")
 PYFIX
 echo "import _delilah_macos_fix" > "$SITE_PKGS/_delilah_macos_fix.pth"
 
@@ -245,6 +250,10 @@ if [[ -z "\${https_proxy:-}" ]] && command -v scutil >/dev/null 2>&1; then
     if [[ "\$(printf '%s\n' "\$_sc" | awk '/HTTPSEnable/ {print \$3; exit}')" == "1" ]]; then
         _h="\$(printf '%s\n' "\$_sc" | awk '/HTTPSProxy/ {print \$3; exit}')"
         _p="\$(printf '%s\n' "\$_sc" | awk '/HTTPSPort/ {print \$3; exit}')"
+        [[ -n "\$_h" && -n "\$_p" ]] && export https_proxy="http://\${_h}:\${_p}" HTTPS_PROXY="http://\${_h}:\${_p}" http_proxy="http://\${_h}:\${_p}" HTTP_PROXY="http://\${_h}:\${_p}"
+    elif [[ "\$(printf '%s\n' "\$_sc" | awk '/HTTPEnable/ {print \$3; exit}')" == "1" ]]; then
+        _h="\$(printf '%s\n' "\$_sc" | awk '/HTTPProxy/ {print \$3; exit}')"
+        _p="\$(printf '%s\n' "\$_sc" | awk '/HTTPPort/ {print \$3; exit}')"
         [[ -n "\$_h" && -n "\$_p" ]] && export https_proxy="http://\${_h}:\${_p}" HTTPS_PROXY="http://\${_h}:\${_p}" http_proxy="http://\${_h}:\${_p}" HTTP_PROXY="http://\${_h}:\${_p}"
     fi
 fi

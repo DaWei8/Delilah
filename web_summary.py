@@ -82,12 +82,9 @@ def _clean_for_speech(text: str, max_sentences: int = 2) -> str:
     return out
 
 
-def _is_online(timeout: float = 1.5) -> bool:
-    try:
-        with socket.create_connection(("1.1.1.1", 53), timeout=timeout):
-            return True
-    except OSError:
-        return False
+def _is_online(timeout: float = 2.5) -> bool:
+    import net_env
+    return net_env.is_online(timeout=timeout)
 
 
 def fetch_summary(query: str) -> str:
@@ -173,59 +170,28 @@ def _clean_browser_text(txt: str) -> str:
 
 
 def _browser_fallback_search(query: str, summarize_fn=None) -> str:
-    """Fallback browser search in Delilah's built-in browser when JSON search fails."""
+    """Final fallback: try Instant Answer / News RSS, else open search in the user's default browser."""
+    import paths
     q = query.strip()
     if not q:
         return ""
     if not _is_online():
         return "You appear to be offline right now."
 
-    import browser_client
-
-    # 1) Live news -> open Google News in Delilah's browser + read live RSS headlines
     if NEWS_RE.search(q):
-        url = news_url(q)
         news = fetch_news(q, limit=3)
         if news:
-            threading.Thread(target=lambda: browser_client.open_url(url), daemon=True).start()
             return news
-        res = browser_client.open_url(url)
-        clean_txt = _clean_browser_text(res.get("text", "") if res and res.get("ok") else "")
-        if clean_txt and summarize_fn:
-            ans = summarize_fn(
-                f"User question: {q}\n\nSearch page content:\n{clean_txt[:2400]}",
-                "browser_answer",
-            )
-            if ans:
-                return ans
-        return _clean_for_speech(clean_txt) if clean_txt else f"I opened the news page for {q} in Delilah's browser."
+        paths.open_url_or_path(news_url(q))
+        return f"I opened the latest news for {q} in your browser."
 
-    # 2) Explicit Wikipedia query
-    if "wikipedia" in q.lower():
-        threading.Thread(target=lambda: browser_client.open_url(q), daemon=True).start()
-        ans = fetch_summary(q)
-        if ans:
-            return ans
-
-    # 3) Load in Delilah's built-in browser
-    res = browser_client.open_url(q)
-    clean_txt = _clean_browser_text(res.get("text", "") if res and res.get("ok") else "")
-    if clean_txt:
-        if summarize_fn:
-            try:
-                ans = summarize_fn(
-                    f"User question: {q}\n\nSearch page content:\n{clean_txt[:2400]}",
-                    "browser_answer",
-                )
-                if ans:
-                    return ans
-            except Exception:
-                pass
-        return _clean_for_speech(clean_txt, max_sentences=2)
-
-    # 4) Fallback if built-in browser page text couldn't be read
     ans = fetch_summary(q)
-    return ans or f"I opened a search for {q} in Delilah's browser."
+    if ans:
+        return ans
+
+    search_url = config.SEARCH_URL.format(urllib.parse.quote_plus(q))
+    paths.open_url_or_path(search_url)
+    return f"I opened a web search for {q} in your browser."
 
 
 def search_in_browser(query: str, summarize_fn=None) -> str:

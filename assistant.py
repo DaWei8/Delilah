@@ -4245,6 +4245,8 @@ def main_gui():
 
 
 def main():
+    import net_env
+    threading.Thread(target=net_env.configure_network_env, daemon=True).start()
     ap = argparse.ArgumentParser()
     ap.add_argument("--text", help="handle this command text and exit (no mic/GUI)")
     ap.add_argument("--standalone", action="store_true", help="bypass live daemon IPC for --text")
