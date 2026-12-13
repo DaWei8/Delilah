@@ -282,9 +282,28 @@ def _send(obj, selector: str, *args, restype=None, argtypes=()):
     return fn(obj, lib.sel_registerName(selector.encode()), *args)
 
 
+def _is_cocoa_qpa() -> bool:
+    """True only when Qt is actually running on the native macOS Cocoa platform plugin.
+    Under headless CI (`QT_QPA_PLATFORM=offscreen` / `minimal`), Qt's `winId()` is a small synthetic integer
+    (e.g. `1`), NOT an Objective-C `NSView*` pointer — passing it to `objc_msgSend` would segfault."""
+    if not IS_MAC:
+        return False
+    env_qpa = os.environ.get("QT_QPA_PLATFORM", "").strip().lower()
+    if env_qpa and env_qpa.split(":", 1)[0] != "cocoa":
+        return False
+    try:
+        from PyQt6.QtGui import QGuiApplication
+        inst = QGuiApplication.instance()
+        if inst is not None and (QGuiApplication.platformName() or "").strip().lower() != "cocoa":
+            return False
+    except Exception:
+        pass
+    return True
+
+
 def make_accessory_app() -> bool:
     """Run this process as an accessory app: no Dock icon, and its windows may float over full-screen apps."""
-    if not IS_MAC:
+    if not _is_cocoa_qpa():
         return False
     try:
         import ctypes
@@ -298,13 +317,22 @@ def make_accessory_app() -> bool:
 
 
 def pin_window_all_spaces(win_id: int) -> bool:
-    """Keep a Qt window (its winId() is an NSView*) on every Space and over full-screen apps,
+    """Keep a Qt window (its winId() is an NSView* under Cocoa) on every Space and over full-screen apps,
     floating above normal windows and never hiding when another app becomes active."""
-    if not IS_MAC or not win_id:
+    if not _is_cocoa_qpa() or not win_id:
         return False
     try:
+        wid = int(win_id)
+        if wid <= 0x100000:  # synthetic non-pointer ID (e.g. QOffscreenWindow sequential ID 1, 2, ...)
+            return False
         import ctypes
-        window = _send(ctypes.c_void_p(int(win_id)), "window")
+        view_ptr = ctypes.c_void_p(wid)
+        lib = _objc_lib()
+        win_sel = lib.sel_registerName(b"window")
+        if not _send(view_ptr, "respondsToSelector:", ctypes.c_void_p(win_sel),
+                     restype=ctypes.c_bool, argtypes=(ctypes.c_void_p,)):
+            return False
+        window = _send(view_ptr, "window")
         if not window:
             return False
         behavior = _NS_CAN_JOIN_ALL_SPACES | _NS_STATIONARY | _NS_IGNORES_CYCLE | _NS_FULL_SCREEN_AUXILIARY
