@@ -1166,7 +1166,7 @@ class Hub(QMainWindow):
         rows = []
         if ring:
             rows.append((C["alarm"], f"{ring['label']} is ringing"))
-        rows.append((C["good"], "Listening for “Hey Delilah” or “Hey Sam”") if running else (C["bad"], "Assistant is off"))
+        rows.append((C["good"], "Listening for “Hey Delilah”") if running else (C["bad"], "Assistant is off"))
         key = tuple(rows)
         if getattr(self, "_status_key", None) == key:
             return

@@ -1279,7 +1279,7 @@ class Overlay(QWidget):
         if self._rec_info and self._rec_info.get("state") == "recording":
             return ("REC", f"Meeting recording · {self._rec_info.get('title', 'Meeting')[:26]}")
         now_s = time.strftime("%I:%M %p").lstrip("0")
-        return ("DELILAH", f"{now_s} · Hey Delilah or Hey Sam")
+        return ("DELILAH", f"{now_s} · Hey Delilah")
 
     def _measure_target_size(self):
         if self._peek_mode:
@@ -3670,7 +3670,7 @@ class Overlay(QWidget):
         cx = rect.right() - 22 - cw
         ds.text(p, QRectF(cx, cy - 22, cw, 26), clock, "numeral_sm", ds.INK["2"], elide=False)
         ds.text(p, QRectF(x, cy - 21, cx - x - 8, 22), greet, "title", ds.INK["1"])
-        # second line: date · listening bars · "Hey Delilah or Hey Sam"
+        # second line: date · listening bars · "Hey Delilah"
         y = cy + 3
         date = time.strftime("%a ") + str(time.localtime().tm_mday) + time.strftime(" %b")
         dw = ds.text_w(date, "caption") + 2
@@ -3685,7 +3685,7 @@ class Overlay(QWidget):
             p.setBrush(c)
             p.drawRoundedRect(QRectF(bx + i * 4.5, y + 9 - bh / 2, 2.5, bh), 1.25, 1.25)
         hx = bx + 4 * 4.5 + 6
-        ds.text(p, QRectF(hx, y, rect.right() - 18 - hx, 18), "Hey Delilah or Hey Sam", "caption", ds.INK["2"])
+        ds.text(p, QRectF(hx, y, rect.right() - 18 - hx, 18), "Hey Delilah", "caption", ds.INK["2"])
 
     # ---- voice memos ----------------------------------------------------------
     def _sample_memo(self):

@@ -549,8 +549,7 @@ def _soft_limit(x):
 
 
 # Per-voice tone, applied to what she says (the model only partly copies the tone of a voice sample).
-# Each band: (kind, Hz, dB, Q), e.g. "samson": [("peak", 380, 1.5, 0.8)]. Empty: both voices sounded best
-# untouched (Samson with EQ here was heard as cold, even when the numbers said warmer).
+# Each band: (kind, Hz, dB, Q). Empty by default: Delilah's voice sounds most natural untouched.
 VOICE_TONE: dict[str, list] = {}
 
 
@@ -761,7 +760,7 @@ def ensure_wake_clips():
         + [g for gs in config.GREETINGS.values() for g in gs]
         + [config.UNSURE_PROMPT, config.REFUSE_PROMPT, config.DICTATE_START_REPLY]
     )
-    # keep every installed voice's clips, so answering to "Samson" then "Delilah" doesn't re-render them each time
+    # keep every installed voice's clips cached so switching voices doesn't re-render them each time
     specs = {config.pocket_voice(), str(config.POCKET_VOICE)} | {str(p) for p in config.ALT_VOICES.values() if p.exists()}
     active_names = {_wav_path(p, s).name for p in all_phrases for s in specs}
     for old in CLIPS_DIR.glob("wake_*.wav"):
@@ -778,7 +777,7 @@ def ensure_wake_clips():
 
 
 def set_voice(name: str) -> bool:
-    """Speak as `name` ("delilah" or "samson") from now until another name is called; not saved to settings.
+    """Speak as `name` from now until another voice is chosen; not saved to settings.
     Returns True if the voice changed."""
     name = name.lower()
     if name == str(getattr(config, "VOICE", "delilah")).lower():

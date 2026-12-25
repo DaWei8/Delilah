@@ -35,10 +35,6 @@ USER_CONFIG = Path(os.environ.get("DELILAH_CONFIG",
 WAKE_PHRASES = [
     "delilah",
     "hey delilah",
-    "samson",        # calling Samson wakes her up speaking in Samson's voice; "Delilah" switches back
-    "hey samson",
-    "sam",           # short for Samson (short names wake by mistake a little more often, e.g. "salmon")
-    "hey sam",
 ]
 WAKE_MIN_CONFIDENCE = 0.55   # 0-1. Raise if it wakes by itself, lower if it misses you.
 WAKE_STRIP_FUZZ = 75         # 0-100. How loosely a repeated "Delilah" is stripped from the command.
@@ -97,7 +93,7 @@ WHISPER_RECHECK_BELOW = -0.30        # confidence (avg log-prob) below which a c
 # =============================================================================
 TTS_ENGINE = "pocket"           # Which voice speaks. "pocket" is Delilah's own voice. "kokoro" and "piper" are lighter stand-ins and "system" is the computer's built-in voice: none of them sound like her, and replies start later because each sentence is prepared in full before she speaks
 POCKET_VOICE = str(next((p for p in (BASE / "sounds" / "voices" / "delilah_sultry.safetensors", BASE / "sounds" / "voices" / "delilah_soft.safetensors", BASE / "sounds" / "voices" / "delilah_soft.wav") if p.exists()), "alba"))  # predefined voice ("alba", ...) or path to .wav. Previous: delilah_soft, custom_yt_clean.wav
-VOICE = "delilah"               # Whose voice she speaks with (her own engine only): "delilah", or "samson" for the deep male alternate voice
+VOICE = "delilah"               # Active voice profile ("delilah")
 KOKORO_MODEL = MODELS / "kokoro" / "kokoro-v1.0.int8.onnx"
 KOKORO_VOICES = MODELS / "kokoro" / "voices-v1.0.bin"
 KOKORO_VOICE_NAME = "af_nicole:0.6,af_bella:0.4"  # single voice or "name:weight,..." blend
@@ -377,14 +373,14 @@ def _coerce(key, value, default):
     return value
 
 
-ALT_VOICES = {"samson": BASE / "sounds" / "voices" / "samson.safetensors"}
+ALT_VOICES: dict[str, Path] = {}
 
 
-WAKE_NAMES = {"delilah": "delilah", "samson": "samson", "sam": "samson"}   # word heard -> who answers
+WAKE_NAMES = {"delilah": "delilah"}   # word heard -> who answers
 
 
 def called_name(text: str) -> str:
-    """Which voice a wake transcript called ("delilah" / "samson"), or ""."""
+    """Which voice a wake transcript called, or ""."""
     words = text.lower().split()
     return next((who for w, who in WAKE_NAMES.items() if w in words), "")
 
@@ -441,7 +437,7 @@ RANGES = [
 CHOICES = {
     "WHISPER_MODEL": ["tiny.en", "base.en", "small.en"],
     "TTS_ENGINE": ["pocket", "kokoro", "piper", "system"],
-    "VOICE": ["delilah", "samson"],
+    "VOICE": ["delilah"],
     "KEV_DTYPE": ["bf16", "fp32"],
     "AGENT_PROVIDER": ["hybrid", "local", "gemini", "groq", "openrouter"],
     "THEME": ["blue", "green", "black", "white", "cyan", "violet", "amber"],

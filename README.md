@@ -119,10 +119,9 @@ Open **Delilah Hub → Settings → General → Updates & bug fixes**:
 
 ## Getting Started
 
-### Wake, Switch Voice, Stop & Barge-In
+### Wake, Stop & Barge-In
 
 - **Wake Delilah:** Say `"Delilah"` or `"Hey Delilah"` followed by your request.
-- **Switch to Samson's voice:** Say `"Samson"`, `"Hey Samson"`, or `"Sam"`. Say `"Delilah"` to switch back.
 - **Interrupt while she is talking:** Just start speaking — Delilah stops talking immediately and listens.
 - **Cancel anything (no wake word needed):** Say `"never mind"`, `"cancel"`, `"cancel that"`, `"stop that"`, `"stop talking"`, or `"forget it"`.
 - **While an alarm is ringing (no wake word needed):** Say `"stop"`, `"dismiss"`, `"I'm up"`, `"snooze"`, or `"five more minutes"`.
@@ -328,7 +327,7 @@ Your personal data is stored outside the program folder so code updates never ov
 - Pair your iPhone for notification mirroring in **Hub → Settings → Your iPhone**
 
 ### 20. Personalization & Customization
-- Switch between **Delilah** and **Samson** voices (plus optional alternate voices) and adjust voice speed
+- Choose between **Delilah's voice** or lightweight offline voice engines and adjust voice speed
 - Choose from **7 visual themes** (Blue, Green, Black, Light, Cyan, Violet, Amber) and customize the Pill color
 - Choose your **Avatar mode** (*Floating + Pill*, *Floating head only*, *Inside pill only*, or *Classic orb*)
 - Show or hide individual Pill widgets and Hub sidebar tools

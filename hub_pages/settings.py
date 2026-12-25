@@ -844,7 +844,7 @@ class SettingsPage(Page):
             "Start it with run.sh or Restart Delilah."
         )
         checks = [
-            ("Assistant", running, "Listening for “Hey Delilah” or “Hey Sam”." if running else f"Not running. {start_hint}"),
+            ("Assistant", running, "Listening for “Hey Delilah”." if running else f"Not running. {start_hint}"),
             ("Local AI model", config.LLM_MODEL.exists(), f"{config.LLM_MODEL.name}, running on this computer."),
             ("Cloud Boost", True if cprov else None, cloud_detail),
             ("Window awareness", ext, win_detail),

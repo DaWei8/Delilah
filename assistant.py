@@ -98,7 +98,7 @@ from agent import Agent
 from skills import Result, Skills, upcoming_summary
 from voice import play_ui
 
-IDLE_TEXT = "Hey Delilah or Hey Sam"
+IDLE_TEXT = "Hey Delilah"
 
 # Strict allowlist of safe, reversible system commands (cannot modify/damage core data)
 SAFE_SYSTEM_CMDS = {
@@ -1492,19 +1492,17 @@ class Commander:
         r"^(?:(?:ok(?:ay)?|please|can you|could you|can i|could i|let me|i want to|i'd like to)\s+)*"
         r"(?:switch|swap|change|go|hand(?: me)?|pass(?: me)?|put|bring|get|talk|speak|use|give me)"
         r"(?:\s+(?:me|it|over|back|the voice|your voice|voices?))*"
-        r"(?:\s+(?:to|with|on|in))?\s+(delilah|samp?son|sam)(?:'?s)?(?:\s+(?:voice|on|instead|now|please))*[.!?]*$"
-        r"|^(switch|swap|change)\s+(?:the\s+|your\s+)?voices?(?:\s+(?:please|now))?[.!?]*$",
+        r"(?:\s+(?:to|with|on|in))?\s+(delilah)(?:'?s)?(?:\s+(?:voice|on|instead|now|please))*[.!?]*$",
         re.IGNORECASE)
 
     def _switch_voice_command(self, cmd: str) -> bool:
-        """'Switch to Delilah' / 'let me talk to Samson' / 'swap voices': change who speaks, right away."""
+        """'Switch to Delilah': change active voice profile when alternate voices are configured."""
         m = self._VOICE_SWITCH_RE.match(cmd.strip())
         if not m:
             return False
         import random
         current = str(getattr(config, "VOICE", "delilah")).lower()
-        named = (m.group(1) or "").lower()
-        target = ("samson" if named.startswith("sam") else named) or ("delilah" if current == "samson" else "samson")
+        target = (m.group(1) or "delilah").lower()
         who = target.capitalize()
         if str(getattr(config, "TTS_ENGINE", "pocket")) != "pocket":
             reply = f"{who}'s voice only works with my own voice engine. Change the voice engine in Settings first."
@@ -2259,7 +2257,7 @@ class Listener(threading.Thread):
             self.KR = KaldiRecognizer
             grammar = sorted(set(config.WAKE_PHRASES + config.CANCEL_PHRASES + config.ALARM_STOP_PHRASES
                                  + config.ALARM_SNOOZE_PHRASES
-                                 + ["resume listening", "unpause", "wake up delilah", "wake up samson", "wake up sam"])) + ["[unk]"]
+                                 + ["resume listening", "unpause", "wake up delilah"])) + ["[unk]"]
             wake = KaldiRecognizer(self.model, config.SAMPLE_RATE, json.dumps(grammar))
             wake.SetWords(True)
             self._open_stream(sd)
@@ -2284,7 +2282,7 @@ class Listener(threading.Thread):
         idle_vad = vad.SileroStream()
         idle_preroll: deque[bytes] = deque(maxlen=16)  # ~512 ms pre-roll so bare "Delilah" onset is never clipped
         vad_hangover = 0
-        wake_partial_seen = ""      # the name a partial in this utterance heard ("delilah" / "samson")
+        wake_partial_seen = ""      # the name a partial in this utterance heard ("delilah")
         wake_ring: deque[bytes] = deque(maxlen=78)   # last ~2.5 s of mic audio, to double-check a wake
 
         def _media_playing() -> str:
@@ -2313,9 +2311,8 @@ class Listener(threading.Thread):
             except Exception as e:
                 return True, f"(check failed: {e})"     # never lock the user out on an error
             flat = re.sub(r"[^a-z]", "", heard.lower())
-            ok = bool(re.search(r"d[aeiy]l+[aeiy]l+a|delilah|lilah|dalila|samp?s[ao]n", flat)) or \
-                fuzz.partial_ratio("delilah", flat) >= 80 or fuzz.partial_ratio("samson", flat) >= 80 or \
-                bool(re.search(r"\bsam\b", heard.lower()))        # "Sam" as a word, not "same"/"sample"
+            ok = bool(re.search(r"d[aeiy]l+[aeiy]l+a|delilah|lilah|dalila", flat)) or \
+                fuzz.partial_ratio("delilah", flat) >= 80
             return ok, heard
 
         def _rescue_bare_wake(res: dict, partial_seen: str) -> dict:
@@ -2534,7 +2531,7 @@ class Listener(threading.Thread):
                 if wake.AcceptWaveform(data):
                     res = json.loads(wake.Result())
                     text = res.get("text", "")
-                    if text and any(p in text for p in ("resume listening", "unpause", "wake up delilah", "wake up samson", "wake up sam")) \
+                    if text and any(p in text for p in ("resume listening", "unpause", "wake up delilah")) \
                             and self._avg_conf(res) >= config.WAKE_MIN_CONFIDENCE:
                         if config.called_name(text):
                             set_voice(config.called_name(text))
@@ -2551,7 +2548,7 @@ class Listener(threading.Thread):
                     res = json.loads(wake.FinalResult())
                     wake.Reset()
                     text = res.get("text", "")
-                    if text and any(p in text for p in ("resume listening", "unpause", "wake up delilah", "wake up samson", "wake up sam")) \
+                    if text and any(p in text for p in ("resume listening", "unpause", "wake up delilah")) \
                             and self._avg_conf(res) >= config.WAKE_MIN_CONFIDENCE:
                         if config.called_name(text):
                             set_voice(config.called_name(text))

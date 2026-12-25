@@ -33,7 +33,7 @@ FORBIDDEN_PATH_RE = re.compile(
     r"\.env(?:\..+)?|config\.toml|phone_key|profile\.md|personality\.md|"
     r"connected_apps\.json|calendar\.json|ignored_senders\.json|routines\.json|"
     r"Cookies|Login Data|webprofile/.*|contacts_kb/.*|meetings/.*|snaps/.*|"
-    r"sounds/voices/(?:custom_.*\.wav|.*_source_.*\.wav|personal_.*)|"
+    r"sounds/voices/(?:custom_.*\.wav|.*_source_.*\.wav|personal_.*|samson.*)|"
     r"rust_indexer/target/.*|\.venv/.*|models/.*|vendor/.*"
     r")$",
     re.I,

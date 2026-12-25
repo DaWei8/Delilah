@@ -58,6 +58,7 @@ cache.json
 sounds/voices/custom_*.wav
 sounds/voices/*_source_*.wav
 sounds/voices/personal_*
+sounds/voices/samson*
 *.log
 logs/
 
