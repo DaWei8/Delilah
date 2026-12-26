@@ -2803,7 +2803,7 @@ def main_gui():
     lock.write(f"{os.getpid()}\n")
     lock.flush()
 
-    from PyQt6.QtCore import QObject, Qt, pyqtSignal, QTimer
+    from PyQt6.QtCore import QObject, QPoint, Qt, pyqtSignal, QTimer
     from PyQt6.QtWidgets import QApplication
     from avatar import FloatingAvatar, get_engine
     from overlay import Overlay
@@ -3305,6 +3305,20 @@ def main_gui():
             elif akey.startswith("rm_"):
                 drop_shelf.remove(int(payload or 0))
                 bus.smart_sig.emit("shelf", drop_shelf.snapshot(), False)
+            elif akey == "open_devices":
+                commander._open_hub("devices")
+            elif akey == "send_target" and isinstance(payload, dict):
+                tid = str(payload.get("target_id") or "")
+                s_items = payload.get("items") or []
+
+                def _do_device_send():
+                    import device_share
+                    ok, msg, open_dev = device_share.send_items(tid, s_items)
+                    bus.sig.emit("done" if ok else "error", msg)
+                    if open_dev:
+                        commander._open_hub("devices")
+
+                threading.Thread(target=_do_device_send, daemon=True).start()
             elif akey.startswith("act_") and isinstance(payload, dict):
                 k = payload.get("kind", "file")
                 p = payload.get("path", "")
@@ -3424,6 +3438,12 @@ def main_gui():
                 commander.handle(f"read aloud {val}")
         elif zone == "summarize":
             commander.handle(f"summarize {val}")
+        elif zone == "send_device":
+            snap_items = (drop_shelf.snapshot().get("items") or [])[: max(1, len(items))]
+            if snap_items:
+                r = ov._current_rect()
+                anchor = ov.mapToGlobal(QPoint(int(r.center().x() - 134), int(r.bottom()) + 6))
+                QTimer.singleShot(40, lambda: ov._open_shelf_send_menu(anchor, snap_items))
 
     def _on_orb_tapped():
         if is_speaking():

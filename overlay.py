@@ -4283,18 +4283,30 @@ class Overlay(QWidget):
         items = self._shelf_info.get("items") or []
         pulse = (0.5 + 0.5 * math.sin(self.phase * 4.0)) if self._shelf_drag_over else 0.0
         head = "Release to stash on Drop Shelf" if self._shelf_drag_over else f"Drop Shelf · {len(items)} stashed"
-        ds.eyebrow(p, x0, top, right - x0 - 60, head, dot=ds.GOOD if self._shelf_drag_over else accent, pulse=pulse)
+        head_r_pad = 138 if len(items) > 1 else 60
+        ds.eyebrow(p, x0, top, right - x0 - head_r_pad, head, dot=ds.GOOD if self._shelf_drag_over else accent, pulse=pulse)
         if items:
             self._sbtn(p, QRectF(right - 54, top - 3, 54, 22), "shelf", "clear", "Clear", kind="ghost")
+            if len(items) > 1:
+                saw = ds.text_w("Send all", "caption") + 32
+                self._sbtn(p, QRectF(right - 58 - saw, top - 3, saw, 22), "shelf", "send_all", "Send all",
+                           ico="phone", kind="ghost", accent=accent, payload=list(items))
         if self._shelf_drag_over:
             dz_w = (right - x0 - 12.0) / 3.0
-            zones = (
-                ("shelf", "Stash to Shelf", "shelf"),
-                ("reader" if self._drag_kind in ("book", "text") else "summarize",
-                 "Read in Reader" if self._drag_kind in ("book", "text") else "Summarize", "reader"),
-                ("vision" if self._drag_kind == "image" else "read_aloud",
-                 "Ask Vision" if self._drag_kind == "image" else "Read Aloud", "speak"),
-            )
+            if self._drag_kind == "file":
+                zones = (
+                    ("shelf", "Stash to Shelf", "shelf"),
+                    ("send_device", "Send to Device", "phone"),
+                    ("summarize", "Summarize", "reader"),
+                )
+            else:
+                zones = (
+                    ("shelf", "Stash to Shelf", "shelf"),
+                    ("reader" if self._drag_kind in ("book", "text") else "summarize",
+                     "Read in Reader" if self._drag_kind in ("book", "text") else "Summarize", "reader"),
+                    ("vision" if self._drag_kind == "image" else "read_aloud",
+                     "Ask Vision" if self._drag_kind == "image" else "Read Aloud", "speak"),
+                )
             for zi, (zk, zlbl, zico) in enumerate(zones):
                 zr = QRectF(x0 + zi * (dz_w + 6.0), top + 22, dz_w, 58)
                 hot = (self._drag_zone == zk)
@@ -4311,9 +4323,9 @@ class Overlay(QWidget):
             p.setBrush(QColor(52, 211, 153, 28) if self._shelf_drag_over else ds.SURFACE["track"])
             p.drawRoundedRect(dz, 12, 12)
             ds.text(p, QRectF(dz.left() + 12, dz.top() + 10, dz.width() - 24, 20),
-                    "Drag PDF, EPUB, image, file or text onto top pill", "label", ds.INK["1"], align=Qt.AlignmentFlag.AlignCenter)
+                    "Drag video, PDF, image, file or text onto top pill", "label", ds.INK["1"], align=Qt.AlignmentFlag.AlignCenter)
             ds.text(p, QRectF(dz.left() + 12, dz.top() + 31, dz.width() - 24, 16),
-                    "Instant Read Aloud · Vision OCR · Copy · Summarize", "caption", ds.INK["3"], align=Qt.AlignmentFlag.AlignCenter)
+                    "Send to Phone or Device · Read Aloud · Vision OCR · Copy", "caption", ds.INK["3"], align=Qt.AlignmentFlag.AlignCenter)
             return
         ry = top + 24
         for idx, it in enumerate(items[:3]):
@@ -4325,13 +4337,17 @@ class Overlay(QWidget):
             ds.text(p, QRectF(x0 + 8, ry, 36, 28), ext, "caption", accent)
             kind = it.get("kind", "file")
             act_lbl, act_ico = ("Read", "book") if kind == "book" else (("OCR", "camera") if kind == "image" else ("Copy", "copy"))
-            aw = ds.text_w(act_lbl, "caption") + 32
+            aw = ds.text_w(act_lbl, "caption") + 30
             ar = QRectF(right - 26 - aw, ry + 2, aw, 24)
-            self._sbtn(p, ar, "shelf", f"act_{idx}", act_lbl, ico=act_ico, kind="accent" if idx == 0 else "soft", accent=accent, payload=it)
+            self._sbtn(p, ar, "shelf", f"act_{idx}", act_lbl, ico=act_ico, kind="soft", accent=accent, payload=it)
+            sw = ds.text_w("Send", "caption") + 32
+            sr = QRectF(ar.left() - 5 - sw, ry + 2, sw, 24)
+            self._sbtn(p, sr, "shelf", f"send_{idx}", "Send", ico="phone", kind="accent" if idx == 0 else "soft",
+                       accent=accent, payload=it)
             xr = QRectF(right - 23, ry + 3, 21, 22)
             ds.icon_button(p, xr, self._ico("close", 11), hover=(self._hover_view == f"smart:shelf:rm_{idx}"), kind="ghost")
             self._smart_btns.append((xr, "shelf", f"rm_{idx}", it.get("id")))
-            ds.text(p, QRectF(x0 + 46, ry, ar.left() - (x0 + 52), 28), it.get("name", ""), "caption", ds.INK["1"])
+            ds.text(p, QRectF(x0 + 46, ry, max(40.0, sr.left() - (x0 + 52)), 28), it.get("name", ""), "caption", ds.INK["1"])
             ry += 32
 
     def _paint_reader(self, p: QPainter, rect: QRectF, accent: QColor):
@@ -4925,6 +4941,11 @@ class Overlay(QWidget):
             return
         for sr, swk, sak, payload in self._smart_btns:
             if sr.adjusted(-1, -1, 1, 1).contains(e.position()):
+                if swk == "shelf" and (sak == "send_all" or sak.startswith("send_")):
+                    items_arg = payload if isinstance(payload, list) else ([payload] if isinstance(payload, dict) else [])
+                    anchor = self.mapToGlobal(QPoint(int(sr.left()), int(sr.bottom()) + 6))
+                    self._open_shelf_send_menu(anchor, items_arg)
+                    return
                 self.widget_action.emit(swk, sak, payload)
                 return
         for vr, vkey in self._vitals_btns:
@@ -5382,6 +5403,44 @@ class Overlay(QWidget):
             return fallback
 
     # ---- Top-edge Drag & Drop (Drop Shelf) -----------------------------------
+    def _open_shelf_send_menu(self, global_pos: QPoint, items: list[dict]):
+        """Dark-glass popup menu on the Drop Shelf to send file(s) or text to a phone or other device."""
+        if not items:
+            return
+        self.tuck_timer.stop()
+        import device_share
+        targets = device_share.list_targets()
+        m = _menu(self)
+        m.setMinimumWidth(268)
+
+        title_lbl = items[0].get("name", "item") if len(items) == 1 else f"{len(items)} stashed items"
+        hdr = QAction(f"Send {title_lbl[:32]}", m)
+        hdr.setEnabled(False)
+        m.addAction(hdr)
+        m.addSeparator()
+
+        last_sec = None
+        for tgt in targets:
+            sec = tgt.get("section", "direct")
+            if last_sec is not None and sec != last_sec:
+                m.addSeparator()
+            last_sec = sec
+            ico_name = tgt.get("icon", "phone")
+            act = QAction(QIcon(_icon_pix(ico_name, _MENU_INK, 16)), tgt["label"], m)
+            tid = tgt["id"]
+            act.triggered.connect(
+                lambda _=False, t=tid, its=list(items): self.widget_action.emit(
+                    "shelf", "send_target", {"target_id": t, "items": its}
+                )
+            )
+            m.addAction(act)
+
+        m.addSeparator()
+        manage = QAction(QIcon(_icon_pix("settings", _MENU_INK, 16)), "Pair or manage devices in Hub…", m)
+        manage.triggered.connect(lambda: self.widget_action.emit("shelf", "open_devices", None))
+        m.addAction(manage)
+        m.exec(global_pos)
+
     def _classify_drag(self, md) -> str:
         if md and md.hasUrls():
             for u in md.urls():
@@ -5400,6 +5459,8 @@ class Overlay(QWidget):
         frac = (x - x0) / w
         if frac < 0.33:
             return "shelf"
+        if self._drag_kind == "file":
+            return "send_device" if frac < 0.66 else "summarize"
         if frac < 0.66:
             return "reader" if self._drag_kind in ("book", "text") else "summarize"
         return "vision" if self._drag_kind == "image" else "read_aloud"
